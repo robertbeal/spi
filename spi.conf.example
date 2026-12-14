@@ -1,0 +1,15 @@
+# SPi configuration. Copy this file to spi.conf on the SPI-BOOT drive (the one
+# you see on your computer after flashing) and edit it. It is read on every boot.
+# Lines starting with # are ignored.
+
+# Name shown in Music Assistant. Default: SPi <last 4 of the Pi serial>
+#name=Living Room
+
+# Wi-Fi. Leave out to use Ethernet.
+#wifi_ssid=MyNetwork
+#wifi_password=MyPassword
+#wifi_country=GB
+
+# Turns SSH on (log in as root, key only). Repeat for several keys.
+# Without any ssh_key, SSH is off.
+#ssh_key=ssh-ed25519 AAAA... you@laptop

@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+
+name="SPi"
+description="Sendspin player"
+
+supervisor=supervise-daemon
+command=/usr/local/bin/spi-run
+respawn_delay=5
+respawn_max=0
+output_logger="logger -t sendspin"
+error_logger="logger -t sendspin"
+
+depend() {
+	use net
+	after spi-setup chronyd
+}
+
+start_pre() {
+	# A USB DAC can take a few seconds to show up, and mDNS needs an address.
+	i=0
+	while [ $i -lt 30 ] && ! grep -q '\[' /proc/asound/cards 2>/dev/null; do
+		i=$((i + 1))
+		sleep 1
+	done
+	i=0
+	while [ $i -lt 60 ] && ! ip -4 -o addr show scope global 2>/dev/null | grep -q .; do
+		i=$((i + 1))
+		sleep 1
+	done
+}

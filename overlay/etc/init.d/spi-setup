@@ -1,0 +1,106 @@
+#!/sbin/openrc-run
+
+description="Apply spi.conf, mount the Sendspin bundle and the data partition"
+
+depend() {
+	before hostname networking sshd
+	after modules
+}
+
+# Every value of a key in spi.conf, one per line (CRLF and quotes removed).
+spi_all() {
+	[ -n "$spi_conf" ] || return 0
+	tr -d '\r' <"$spi_conf" |
+		sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" |
+		sed 's/[[:space:]]*$//; s/^"\(.*\)"$/\1/'
+}
+
+spi_get() {
+	spi_all "$1" | tail -n 1
+}
+
+start() {
+	ebegin "Applying spi.conf"
+	spi_conf=$(ls /media/*/spi.conf 2>/dev/null | head -n 1)
+	[ -n "$spi_conf" ] || ewarn "no spi.conf on the boot partition, using defaults"
+
+	# Sendspin and its Python libraries: a read-only file on the boot partition.
+	mkdir -p /opt/spi /var/lib/spi /run/spi
+	bundle=$(ls /media/*/spi/sendspin.squashfs 2>/dev/null | head -n 1)
+	mount -t squashfs -o loop,ro "$bundle" /opt/spi || eerror "cannot mount the Sendspin bundle"
+
+	# Persistent data: the player's pairing identity and the SSH host key.
+	mount -t ext4 -o noatime LABEL=SPI-DATA /var/lib/spi ||
+		ewarn "SPI-DATA is not mounted, pairing and SSH keys will not persist"
+	mkdir -p /var/lib/spi/sendspin
+
+	# Name and hostname
+	suffix=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | tail -c 5)
+	[ -n "$suffix" ] || suffix=0000
+	name=$(spi_get name)
+	echo "${name:-SPi $suffix}" >/run/spi/name
+	echo "spi-$suffix" >/etc/hostname
+	hostname "spi-$suffix"
+	printf '127.0.0.1\tlocalhost spi-%s\n::1\tlocalhost\n' "$suffix" >/etc/hosts
+
+	# Network: Ethernet always, Wi-Fi if configured
+	{
+		echo "auto lo"
+		echo "iface lo inet loopback"
+		echo
+		echo "auto eth0"
+		echo "iface eth0 inet dhcp"
+	} >/etc/network/interfaces
+
+	ssid=$(spi_get wifi_ssid)
+	if [ -n "$ssid" ]; then
+		psk=$(spi_get wifi_password)
+		country=$(spi_get wifi_country)
+		hexssid=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')
+		mkdir -p /etc/wpa_supplicant
+		umask 077
+		{
+			echo "ctrl_interface=/run/wpa_supplicant"
+			[ -n "$country" ] && echo "country=$country"
+			echo "network={"
+			echo "	ssid=$hexssid"
+			if [ -n "$psk" ]; then
+				wpa_passphrase "$ssid" "$psk" | sed -n 's/^[[:space:]]*\(psk=[0-9a-f]\{64\}\)$/\t\1/p'
+			else
+				echo "	key_mgmt=NONE"
+			fi
+			echo "}"
+		} >/etc/wpa_supplicant/spi.conf
+		umask 022
+		{
+			echo
+			echo "auto wlan0"
+			echo "iface wlan0 inet dhcp"
+			echo "	wifi-config-path /etc/wpa_supplicant/spi.conf"
+		} >>/etc/network/interfaces
+	fi
+
+	# SSH: on only if at least one ssh_key is set. Root, key login only.
+	keys=$(spi_all ssh_key)
+	if [ -n "$keys" ]; then
+		mkdir -p /root/.ssh
+		chmod 700 /root /root/.ssh
+		printf '%s\n' "$keys" >/root/.ssh/authorized_keys
+		chmod 600 /root/.ssh/authorized_keys
+
+		mkdir -p /var/lib/spi/ssh /etc/ssh/sshd_config.d
+		[ -f /var/lib/spi/ssh/ssh_host_ed25519_key ] ||
+			ssh-keygen -q -t ed25519 -N '' -f /var/lib/spi/ssh/ssh_host_ed25519_key
+		cat >/etc/ssh/sshd_config.d/10-spi.conf <<EOF
+HostKey /var/lib/spi/ssh/ssh_host_ed25519_key
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+		rc-update -q add sshd default
+	else
+		rc-update -q del sshd default 2>/dev/null
+	fi
+
+	eend 0
+}

@@ -1,0 +1,15 @@
+openssh-server
+chrony
+ifupdown-ng
+ifupdown-ng-wifi
+wpa_supplicant
+wireless-regdb
+linux-firmware-brcm
+alsa-utils
+python3
+py3-numpy
+py3-pillow
+portaudio
+libpulse
+alsa-lib
+openssl

@@ -1,0 +1,66 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  schedule:
+    # Weekly, to catch upstream changes (Alpine packages, Sendspin) breaking the image
+    - cron: "0 6 * * 1"
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - arch: armv7
+            platform: linux/arm/v7
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # Needed for armv7: GitHub's arm64 runners cannot run 32-bit ARM code.
+      - uses: docker/setup-qemu-action@v3
+      - name: Build image
+        run: docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src alpine:3.25 ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spi-${{ matrix.arch }}
+          path: dist/*
+
+  test:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, armv7]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: spi-${{ matrix.arch }}
+          path: dist
+      # Image structure, shellcheck, and a boot in QEMU's emulated Raspberry Pi
+      - name: Test image
+        run: tests/run.sh
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
