@@ -131,6 +131,5 @@ Until 1.0, a breaking change bumps the minor version.
   Alpine has a new release. CI builds and boots the image before you merge it. A
   patch update commits as `fix(deps):`, a minor one as `feat(deps):`.
 - [release-please](https://github.com/googleapis/release-please) keeps a Release
-  pull request open with the next version and changelog. Merge it when you are
-  happy: it tags the release, and CI attaches both images to it.
+  pull request open with the next version and changelog.
 - Use a Conventional Commit title for pull requests, a check enforces it.
