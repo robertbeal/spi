@@ -1,0 +1,613 @@
+#!/usr/bin/python3
+"""SPi updater: installs signed releases into the spare slot and rolls back if one fails.
+
+The boot partition holds complete systems side by side:
+
+    slot.txt             os_prefix=slots/<version>/, the slot the firmware boots
+    slots/<version>/     kernel, initramfs, packages, Sendspin: one whole system
+    slots/<version>/.trial   a new slot that has not yet proven itself (holds the old version)
+    bad-versions.txt     versions that failed their trial, never tried again
+
+An update is unpacked and checked in a temporary folder, renamed into place, and only
+then does slot.txt point at it. The new system has to bring up the network and Sendspin
+(see `health`). If it does not, the old slot is switched back on.
+
+    spi-update status | check | install | daemon | health | boot-check
+    spi-update make-manifest DIR VERSION ARCH BUNDLE | make-bundle DIR BUNDLE   (used by build.sh)
+"""
+
+import contextlib
+import fcntl
+import glob
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+
+RELEASES_URL = "https://api.github.com/repos/robertbeal/spi/releases?per_page=30"
+MANIFEST_FORMAT = 1
+SIGNER = "spi-release"
+NAMESPACE = "spi-update"
+MAX_BOOT_ATTEMPTS = 3
+HEALTH_TIMEOUT = 600
+HEALTHY_FOR = 30
+
+LEVELS = ("patch", "minor", "major")
+MODES = ("on", "notify", "off")
+
+
+def env(name, default):
+    return os.environ.get(name, default)
+
+
+def log(message):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}"
+    print(message, flush=True)
+    path = env("SPI_UPDATE_LOG", "/var/lib/spi/update.log")
+    try:
+        old = open(path).read().splitlines()[-200:] if os.path.exists(path) else []
+        with open(path, "w") as f:
+            f.write("\n".join(old + [line]) + "\n")
+    except OSError:
+        pass
+
+
+class UpdateError(Exception):
+    pass
+
+
+# --- where things are ---------------------------------------------------------------
+
+
+def boot_dir():
+    path = env("SPI_BOOT", "")
+    if path:
+        return path
+    found = glob.glob("/media/*/slot.txt")
+    if not found:
+        raise UpdateError("cannot find the boot partition (no slot.txt under /media)")
+    return os.path.dirname(found[0])
+
+
+def read_release_file(path=None):
+    info = {}
+    with open(path or env("SPI_RELEASE_FILE", "/etc/spi-release")) as f:
+        for line in f:
+            key, _, value = line.strip().partition("=")
+            if key:
+                info[key] = value
+    return info
+
+
+def kernel_options():
+    path = env("SPI_CMDLINE", "/proc/cmdline")
+    return dict(w.partition("=")[::2] for w in open(path).read().split() if "=" in w)
+
+
+def active_slot(boot):
+    """The version the firmware boots next, from slot.txt."""
+    match = re.search(r"^os_prefix=slots/([^/\s]+)/$", read(os.path.join(boot, "slot.txt")), re.M)
+    if not match:
+        raise UpdateError("slot.txt does not name a slot")
+    return match.group(1)
+
+
+def running_slot():
+    return kernel_options().get("spi_slot", "")
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def slot_dir(boot, version):
+    return os.path.join(boot, "slots", version)
+
+
+# --- settings -----------------------------------------------------------------------
+
+
+def settings():
+    """auto_update and auto_update_level from spi.conf, as written out by spi-setup."""
+    run_dir = env("SPI_RUN_DIR", "/run/spi")
+    mode, level = "on", "major"
+    for name, allowed, default in (("auto_update", MODES, "on"), ("auto_update_level", LEVELS, "major")):
+        try:
+            value = read(os.path.join(run_dir, name)).strip().lower()
+        except OSError:
+            value = default
+        if value not in allowed:
+            log(f"ignoring {name}={value}, using {default}")
+            value = default
+        if name == "auto_update":
+            mode = value
+        else:
+            level = value
+    return mode, level
+
+
+# --- versions -----------------------------------------------------------------------
+
+
+def parse_version(text):
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", text or "")
+    return tuple(int(g) for g in match.groups()) if match else None
+
+
+def allowed_by_level(current, candidate, level):
+    """patch: same x.y, minor: same x, major: anything newer."""
+    if candidate <= current:
+        return False
+    if level == "patch":
+        return candidate[:2] == current[:2]
+    if level == "minor":
+        return candidate[0] == current[0]
+    return True
+
+
+def pick_release(releases, current, arch, level, skip=()):
+    """The newest release this level allows, with the files it needs, or None."""
+    best = None
+    for release in releases:
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        version = release.get("tag_name", "").lstrip("v")
+        parsed = parse_version(version)
+        if parsed is None or version in skip or not allowed_by_level(current, parsed, level):
+            continue
+        assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
+        prefix = f"spi-{version}-{arch}-update"
+        wanted = {"manifest": f"{prefix}.json", "signature": f"{prefix}.json.sig", "bundle": f"{prefix}.tar"}
+        if not all(name in assets for name in wanted.values()):
+            continue
+        if best is None or parsed > best[0]:
+            best = (parsed, {"version": version, **{k: assets[v] for k, v in wanted.items()}})
+    return best[1] if best else None
+
+
+def bad_versions(boot):
+    try:
+        return set(read(os.path.join(boot, "bad-versions.txt")).split())
+    except OSError:
+        return set()
+
+
+# --- network ------------------------------------------------------------------------
+
+
+def open_url(url, accept="application/octet-stream"):
+    request = urllib.request.Request(url, headers={"User-Agent": "spi-update", "Accept": accept})
+    return urllib.request.urlopen(request, timeout=60)
+
+
+def fetch_bytes(url, limit=16 << 20, accept="application/octet-stream"):
+    with open_url(url, accept) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise UpdateError(f"{url} is unexpectedly large")
+    return data
+
+
+def list_releases():
+    return json.loads(fetch_bytes(env("SPI_RELEASES_URL", RELEASES_URL), accept="application/vnd.github+json"))
+
+
+# --- boot partition access ----------------------------------------------------------
+
+
+@contextlib.contextmanager
+def writable(boot):
+    """The boot partition is mounted read-only. Make it writable while we change it."""
+    was_ro = False
+    mounted = os.path.ismount(boot)
+    if mounted:
+        for line in read("/proc/mounts").splitlines():
+            fields = line.split()
+            if len(fields) > 3 and fields[1] == boot:
+                was_ro = "ro" in fields[3].split(",")
+        if was_ro:
+            subprocess.run(["mount", "-o", "remount,rw", boot], check=True)
+    try:
+        yield
+    finally:
+        os.sync()
+        if mounted and was_ro:
+            subprocess.run(["mount", "-o", "remount,ro", boot], check=False)
+
+
+def write_file_atomically(path, text):
+    tmp = path + ".new"
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    os.sync()
+
+
+def switch_to(boot, version):
+    write_file_atomically(os.path.join(boot, "slot.txt"), f"os_prefix=slots/{version}/\n")
+
+
+def reboot():
+    log("rebooting")
+    subprocess.run(env("SPI_REBOOT", "reboot").split(), check=False)
+
+
+# --- the manifest -------------------------------------------------------------------
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def make_manifest(directory, version, arch, bundle):
+    files = {}
+    for root, _, names in os.walk(directory):
+        for name in names:
+            path = os.path.join(root, name)
+            files[os.path.relpath(path, directory)] = {"sha256": sha256_of(path), "size": os.path.getsize(path)}
+    return {
+        "format": MANIFEST_FORMAT,
+        "version": version,
+        "arch": arch,
+        "bundle": os.path.basename(bundle),
+        "files": dict(sorted(files.items())),
+    }
+
+
+def verify_signature(manifest, signature):
+    allowed = env("SPI_ALLOWED_SIGNERS", "/etc/spi/allowed_signers")
+    with tempfile.NamedTemporaryFile() as sig:
+        sig.write(signature)
+        sig.flush()
+        result = subprocess.run(
+            ["ssh-keygen", "-Y", "verify", "-f", allowed, "-I", SIGNER, "-n", NAMESPACE, "-s", sig.name],
+            input=manifest, capture_output=True,
+        )
+    return result.returncode == 0
+
+
+def safe_member(member, expected):
+    """Only plain files the manifest lists, and the folders they sit in."""
+    name = member.name.removeprefix("./").rstrip("/")
+    if name.startswith("/") or ".." in name.split("/"):
+        return False
+    return member.isdir() or (member.isfile() and name in expected)
+
+
+def make_bundle(directory, bundle):
+    with tarfile.open(bundle, "w", format=tarfile.PAX_FORMAT) as tar:
+        for root, dirs, names in sorted(os.walk(directory)):
+            dirs.sort()
+            for name in sorted(names):
+                path = os.path.join(root, name)
+                info = tar.gettarinfo(path, os.path.relpath(path, directory))
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                with open(path, "rb") as f:
+                    tar.addfile(info, f)
+
+
+# --- installing ---------------------------------------------------------------------
+
+
+def free_bytes(boot):
+    return shutil.disk_usage(boot).free
+
+
+def stage(boot, release, manifest):
+    """Download and unpack the bundle into slots/.tmp-<version>, then check every file."""
+    expected = manifest["files"]
+    needed = sum(f["size"] for f in expected.values())
+    if free_bytes(boot) < needed + (32 << 20):
+        raise UpdateError(f"not enough room on the boot partition ({free_bytes(boot) >> 20} MB free, {needed >> 20} MB needed)")
+
+    tmp = os.path.join(boot, "slots", f".tmp-{release['version']}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    try:
+        unpack(release["bundle"], tmp, expected)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return tmp
+
+
+def unpack(url, tmp, expected):
+    with open_url(url) as response, tarfile.open(fileobj=response, mode="r|") as tar:
+        for member in tar:
+            if not safe_member(member, expected):
+                raise UpdateError(f"unexpected entry in the bundle: {member.name}")
+            tar.extract(member, tmp, filter="data")
+
+    problems = []
+    found = set()
+    for root, _, names in os.walk(tmp):
+        for name in names:
+            found.add(os.path.relpath(os.path.join(root, name), tmp))
+    for name in sorted(found - set(expected)):
+        problems.append(f"{name} is not in the manifest")
+    for name, info in expected.items():
+        path = os.path.join(tmp, name)
+        if not os.path.isfile(path):
+            problems.append(f"{name} is missing")
+        elif os.path.getsize(path) != info["size"] or sha256_of(path) != info["sha256"]:
+            problems.append(f"{name} does not match its checksum")
+    if problems:
+        raise UpdateError("the bundle is damaged: " + "; ".join(problems[:5]))
+
+
+def install(release, arch, previous):
+    boot = boot_dir()
+    manifest_bytes = fetch_bytes(release["manifest"])
+    if not verify_signature(manifest_bytes, fetch_bytes(release["signature"])):
+        raise UpdateError(f"the signature on {release['version']} is not valid")
+    manifest = json.loads(manifest_bytes)
+    if (manifest.get("format"), manifest.get("version"), manifest.get("arch")) != (MANIFEST_FORMAT, release["version"], arch):
+        raise UpdateError("the manifest is not for this release and board type")
+
+    with writable(boot):
+        slots = os.path.join(boot, "slots")
+        for leftover in glob.glob(os.path.join(slots, ".tmp-*")):
+            shutil.rmtree(leftover, ignore_errors=True)
+        target = slot_dir(boot, release["version"])
+        if os.path.exists(target):
+            shutil.rmtree(target)
+        log(f"downloading {release['version']}")
+        tmp = stage(boot, release, manifest)
+        with open(os.path.join(tmp, ".trial"), "w") as f:
+            f.write(previous + "\n")
+        os.sync()
+        os.rename(tmp, target)
+        os.sync()
+        switch_to(boot, release["version"])
+    log(f"installed {release['version']}, it starts on the next boot")
+
+
+def lock():
+    run_dir = env("SPI_RUN_DIR", "/run/spi")
+    os.makedirs(run_dir, exist_ok=True)
+    handle = open(os.path.join(run_dir, "update.lock"), "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        raise UpdateError("another update is already running")
+    return handle
+
+
+def trial_of(boot, version):
+    try:
+        return read(os.path.join(slot_dir(boot, version), ".trial")).strip()
+    except OSError:
+        return None
+
+
+def audio_playing():
+    pattern = os.path.join(env("SPI_SOUND_DIR", "/proc/asound"), "card*/pcm*p/sub*/status")
+    for path in glob.glob(pattern):
+        with contextlib.suppress(OSError):
+            if "RUNNING" in read(path):
+                return True
+    return False
+
+
+def find_update():
+    """(release, arch, current version text) for the newest allowed release, or None."""
+    info = read_release_file()
+    current = parse_version(info["spi"])
+    _, level = settings()
+    boot = boot_dir()
+    release = pick_release(list_releases(), current, info["arch"], level, bad_versions(boot))
+    return release, info["arch"], info["spi"]
+
+
+# --- commands -----------------------------------------------------------------------
+
+
+def cmd_status(_args):
+    boot = boot_dir()
+    info = read_release_file()
+    mode, level = settings()
+    slot = active_slot(boot)
+    print(f"running    {info['spi']} ({info['arch']}), slot {running_slot() or '?'}")
+    print(f"next boot  slot {slot}" + (" (on trial)" if trial_of(boot, slot) else ""))
+    print(f"settings   auto_update={mode} auto_update_level={level}")
+    available = os.path.join(env("SPI_RUN_DIR", "/run/spi"), "update-available")
+    if os.path.exists(available):
+        print(f"available  {read(available).strip()}")
+    bad = sorted(bad_versions(boot))
+    if bad:
+        print("failed     " + " ".join(bad))
+    return 0
+
+
+def cmd_check(_args):
+    release, _, current = find_update()
+    if release:
+        print(f"{release['version']} is available (running {current})")
+    else:
+        print(f"{current} is up to date")
+    return 0
+
+
+def cmd_install(_args):
+    """Install the newest allowed release now, whatever auto_update and the music say."""
+    handle = lock()  # noqa: F841 (held until exit)
+    boot = boot_dir()
+    if trial_of(boot, active_slot(boot)):
+        raise UpdateError("the current version is still on trial, wait until it has settled")
+    release, arch, current = find_update()
+    if not release:
+        print(f"{current} is up to date")
+        return 0
+    install(release, arch, active_slot(boot))
+    reboot()
+    return 0
+
+
+def cmd_daemon(_args):
+    delay = int(env("SPI_UPDATE_DELAY", str(15 * 60 + random.randint(0, 30 * 60))))
+    interval = int(env("SPI_UPDATE_INTERVAL", str(12 * 3600)))
+    time.sleep(delay)
+    while True:
+        try:
+            check_and_update()
+        except Exception as error:  # the daemon has to outlive a bad day on the network
+            log(f"update check failed: {error}")
+        time.sleep(interval)
+
+
+def check_and_update():
+    mode, _ = settings()
+    if mode == "off":
+        return
+    boot = boot_dir()
+    if trial_of(boot, active_slot(boot)):
+        return
+    release, arch, current = find_update()
+    if not release:
+        return
+    if mode == "notify":
+        log(f"SPi {release['version']} is available (running {current})")
+        os.makedirs(env("SPI_RUN_DIR", "/run/spi"), exist_ok=True)
+        write_file_atomically(os.path.join(env("SPI_RUN_DIR", "/run/spi"), "update-available"), release["version"] + "\n")
+        return
+    quiet = 0
+    for _ in range(int(env("SPI_IDLE_POLLS", str(6 * 60)))):
+        quiet = 0 if audio_playing() else quiet + 1
+        if quiet >= 3:
+            break
+        time.sleep(int(env("SPI_IDLE_INTERVAL", "60")))
+    else:
+        log(f"{release['version']} is waiting for the music to stop")
+        return
+    handle = lock()  # noqa: F841
+    install(release, arch, active_slot(boot))
+    reboot()
+
+
+def is_healthy():
+    has_address = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True)
+    player = subprocess.run(["pgrep", "-f", "sendspin daemon"], capture_output=True)
+    return bool(has_address.stdout.strip()) and player.returncode == 0
+
+
+def cmd_boot_check(_args):
+    """Early in boot: count the attempts a new slot gets, and give up on it after a few."""
+    boot = boot_dir()
+    version = running_slot() or active_slot(boot)
+    previous = trial_of(boot, version)
+    if not previous:
+        return 0
+    attempts_file = os.path.join(slot_dir(boot, version), ".attempts")
+    try:
+        attempts = int(read(attempts_file)) + 1
+    except (OSError, ValueError):
+        attempts = 1
+    with writable(boot):
+        write_file_atomically(attempts_file, f"{attempts}\n")
+    log(f"{version} is on trial, boot {attempts} of {MAX_BOOT_ATTEMPTS}")
+    if attempts > MAX_BOOT_ATTEMPTS:
+        rollback(boot, version, previous, "it did not stay up")
+    return 0
+
+
+def cmd_health(_args):
+    """Run once per boot: a slot on trial has to prove itself, or the old one comes back."""
+    boot = boot_dir()
+    version = running_slot() or active_slot(boot)
+    previous = trial_of(boot, version)
+    if not previous:
+        return 0
+    log(f"checking that {version} works")
+    steady = 0
+    deadline = time.monotonic() + int(env("SPI_HEALTH_TIMEOUT", str(HEALTH_TIMEOUT)))
+    need = int(env("SPI_HEALTHY_FOR", str(HEALTHY_FOR)))
+    while time.monotonic() < deadline:
+        steady = steady + 1 if is_healthy() else 0
+        if steady >= need:
+            commit(boot, version)
+            return 0
+        time.sleep(1)
+    rollback(boot, version, previous, "the network and the player did not come up")
+    return 1
+
+
+def commit(boot, version):
+    with writable(boot):
+        for name in (".trial", ".attempts"):
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(slot_dir(boot, version), name))
+        for path in glob.glob(os.path.join(boot, "slots", "*")) + glob.glob(os.path.join(boot, "slots", ".tmp-*")):
+            if os.path.basename(path) != version:
+                shutil.rmtree(path, ignore_errors=True)
+        os.sync()
+    log(f"{version} works, keeping it")
+
+
+def rollback(boot, version, previous, reason):
+    log(f"{version} failed ({reason}), going back to {previous}")
+    if not os.path.isdir(slot_dir(boot, previous)):
+        log(f"{previous} is no longer on the card, staying on {version}")
+        return
+    with writable(boot):
+        switch_to(boot, previous)
+        write_file_atomically(os.path.join(boot, "bad-versions.txt"), "\n".join(sorted(bad_versions(boot) | {version})) + "\n")
+        shutil.rmtree(slot_dir(boot, version), ignore_errors=True)
+    reboot()
+
+
+def cmd_make_manifest(args):
+    directory, version, arch, bundle = args
+    json.dump(make_manifest(directory, version, arch, bundle), sys.stdout, indent=1)
+    print()
+    return 0
+
+
+def cmd_make_bundle(args):
+    make_bundle(*args)
+    return 0
+
+
+COMMANDS = {
+    "status": cmd_status,
+    "check": cmd_check,
+    "install": cmd_install,
+    "daemon": cmd_daemon,
+    "health": cmd_health,
+    "boot-check": cmd_boot_check,
+    "make-manifest": cmd_make_manifest,
+    "make-bundle": cmd_make_bundle,
+}
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in COMMANDS:
+        print(__doc__.strip().split("\n\n")[-1], file=sys.stderr)
+        return 2
+    try:
+        return COMMANDS[argv[1]](argv[2:])
+    except UpdateError as error:
+        log(f"error: {error}")
+        return 1
+    except OSError as error:
+        log(f"error: {error}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

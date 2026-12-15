@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/spi-<version>-<arch>.img.xz for the CPU it runs on.
+# Builds dist/spi-<version>-<arch>.img.xz (plus the update bundle) for the CPU it runs on.
 # Run it in an Alpine container of the target architecture, for example:
 #
 #   podman run --rm --platform linux/arm64  -v "$PWD:/src" -w /src alpine:3.25 ./build.sh
@@ -18,6 +18,10 @@ arch=$(apk --print-arch)
 version=$(cat VERSION)
 work=/tmp/spi-build
 out=$PWD/dist
+# The boot partition holds whole systems side by side, see overlay/usr/local/bin/spi-update.
+# $work/sd is the partition's top level, $work/slot is one system, later copied to slots/<version>.
+slot=$work/slot
+updater=overlay/usr/local/bin/spi-update
 # e.g. https://cdn.alpinelinux.org/v3.25
 mirror=$(sed -n 's|/main$||p' /etc/apk/repositories | head -n 1)
 
@@ -41,7 +45,7 @@ install_build_tools() {
 
 prepare_workdir() {
 	rm -rf "$work"
-	mkdir -p "$work/sd" "$out"
+	mkdir -p "$work/alpine" "$work/sd" "$slot" "$out"
 }
 
 fetch_alpine_boot_files() {
@@ -49,8 +53,24 @@ fetch_alpine_boot_files() {
 	tarball=alpine-rpi-$ALPINE_VERSION-$arch.tar.gz
 	url=https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION%.*}/releases/$arch
 	(cd "$work" && curl -fsSL -O "$url/$tarball" -O "$url/$tarball.sha256" && sha256sum -c "$tarball.sha256")
-	tar xzf "$work/$tarball" -C "$work/sd"
-	rm -rf "$work/sd/apks"
+	tar xzf "$work/$tarball" -C "$work/alpine"
+}
+
+# Kernel, initramfs, device trees and overlays go in the slot, so the firmware picks them
+# up through os_prefix. The GPU firmware and config.txt stay at the top and are not updated.
+arrange_boot_files() {
+	say "Boot files"
+	(
+		cd "$work/alpine"
+		mv boot overlays ./*.dtb "$slot/"
+		# without this file the firmware ignores os_prefix for overlays and shares them
+		touch "$slot/overlays/README"
+		mv cmdline.txt "$work/cmdline.base"
+		rm -rf apks
+		mv ./* .alpine-release "$work/sd/"
+	)
+	printf '\n# the system to boot, written by spi-update\ninclude slot.txt\n' >>"$work/sd/config.txt"
+	echo "os_prefix=slots/$version/" >"$work/sd/slot.txt"
 }
 
 build_sendspin_bundle() {
@@ -61,8 +81,8 @@ build_sendspin_bundle() {
 	for flag in --name --settings-dir; do
 		grep -q -- "$flag" "$work/help.txt" || die "sendspin daemon has no $flag"
 	done
-	mkdir "$work/sd/spi"
-	mksquashfs /opt/spi "$work/sd/spi/sendspin.squashfs" -noappend -quiet
+	mkdir "$slot/spi"
+	mksquashfs /opt/spi "$slot/spi/sendspin.squashfs" -noappend -quiet
 }
 
 # Works out the package list ($world) and downloads those packages plus their dependencies.
@@ -86,7 +106,7 @@ fetch_packages() {
 # the index of the repository it came from (main or community).
 sort_packages_into_repos() {
 	for repo in main community; do
-		dir=$work/sd/apks/$repo
+		dir=$slot/apks/$repo
 		mkdir -p "$dir/$arch"
 		touch "$dir/.boot_repository"
 		curl -fsSL -o "$dir/$arch/APKINDEX.tar.gz" "$mirror/$repo/$arch/APKINDEX.tar.gz"
@@ -106,7 +126,7 @@ sort_packages_into_repos() {
 # spi-release (short, key=value) and spi-packages.txt (every package) record what is in the image.
 write_manifest() {
 	say "Manifest"
-	for f in "$work"/sd/boot/config-*; do kernel=${f##*/config-}; done
+	for f in "$slot"/boot/config-*; do kernel=${f##*/config-}; done
 	cat >"$work/overlay/etc/spi-release" <<EOF
 spi=$version
 sendspin=$SENDSPIN_VERSION
@@ -114,26 +134,32 @@ alpine=$ALPINE_VERSION
 kernel=$kernel
 arch=$arch
 EOF
-	cp "$work/overlay/etc/spi-release" "$work/sd/spi-release"
+	cp "$work/overlay/etc/spi-release" "$slot/spi-release"
 	{
 		echo "# Alpine packages"
 		cat "$work/alpine-packages.txt"
 		echo
 		echo "# Python packages (Sendspin bundle)"
 		/opt/spi/venv/bin/pip freeze --local
-	} >"$work/sd/spi-packages.txt"
+	} >"$slot/spi-packages.txt"
 }
 
 write_boot_config() {
 	say "Boot configuration"
-	tar -C "$work/overlay" --owner=0 --group=0 --numeric-owner -czf "$work/sd/spi.apkovl.tar.gz" etc usr
+	tar -C "$work/overlay" --owner=0 --group=0 --numeric-owner -czf "$slot/spi.apkovl.tar.gz" etc usr
 	cp spi.conf.example "$work/sd/"
+	# Alpine's init only mounts the card if it finds an overlay at the top. An empty one does that,
+	# the real one comes from the slot, named on the kernel command line.
+	tar -czf "$work/sd/spi.apkovl.tar.gz" --files-from /dev/null
+	boot=/media/mmcblk0p1/slots/$version
+	printf '%s panic=10 spi_slot=%s modloop=slots/%s/boot/modloop-rpi apkovl=%s/spi.apkovl.tar.gz alpine_repo=%s/apks/main,%s/apks/community\n' \
+		"$(cat "$work/cmdline.base")" "$version" "$version" "$boot" "$boot" "$boot" >"$slot/cmdline.txt"
 }
 
 check_clean_install() {
 	say "Checking that a clean install works"
 	apk add --root "$work/sim" --initdb --no-network --no-scripts --keys-dir /etc/apk/keys \
-		--repository "$work/sd/apks/main" --repository "$work/sd/apks/community" \
+		--repository "$slot/apks/main" --repository "$slot/apks/community" \
 		alpine-base $world >"$work/sim.log" 2>&1 || { cat "$work/sim.log"; exit 1; }
 	for link in "$work"/overlay/etc/runlevels/*/*; do
 		[ -e "$work/sim/etc/init.d/$(basename "$link")" ] ||
@@ -152,11 +178,26 @@ check_clean_install() {
 	fi
 }
 
-# FAT32 boot partition (everything above) plus a small ext4 partition for data
+# What a running player downloads to update itself: the slot as a tar file, and a list of
+# every file in it with its checksum. The release job signs that list.
+make_update_bundle() {
+	say "Update bundle"
+	prefix=$out/spi-$version-$arch
+	python3 "$updater" make-bundle "$slot" "$prefix-update.tar"
+	python3 "$updater" make-manifest "$slot" "$version" "$arch" "$prefix-update.tar" >"$prefix-update.json"
+	cp "$slot/spi-release" "$prefix-release.txt"
+	cp "$slot/spi-packages.txt" "$prefix-packages.txt"
+}
+
+# FAT32 boot partition plus a small ext4 partition for data. The boot partition has room
+# for two systems, the one running and the one being installed.
 make_disk_image() {
 	say "Disk image"
-	boot_mb=$(( $(du -sk "$work/sd" | cut -f1) / 1024 ))
-	p1_mb=$(( boot_mb * 12 / 10 + 48 ))
+	slot_mb=$(( $(du -sk "$slot" | cut -f1) / 1024 ))
+	root_mb=$(( $(du -sk "$work/sd" | cut -f1) / 1024 ))
+	mkdir "$work/sd/slots"
+	mv "$slot" "$work/sd/slots/$version"
+	p1_mb=$(( slot_mb * 2 + root_mb + 96 ))
 	p2_mb=64
 	p1_start=2048
 	p1_sectors=$(( p1_mb * 2048 ))
@@ -178,8 +219,6 @@ compress_image() {
 	xz -T0 -6 "$img"
 	mv "$img.xz" "$out/"
 	(cd "$out" && sha256sum "spi-$version-$arch.img.xz" >"spi-$version-$arch.img.xz.sha256")
-	cp "$work/sd/spi-release" "$out/spi-$version-$arch-release.txt"
-	cp "$work/sd/spi-packages.txt" "$out/spi-$version-$arch-packages.txt"
 }
 
 main() {
@@ -187,12 +226,14 @@ main() {
 	install_build_tools
 	prepare_workdir
 	fetch_alpine_boot_files
+	arrange_boot_files
 	build_sendspin_bundle
 	fetch_packages
 	sort_packages_into_repos
 	write_manifest
 	write_boot_config
 	check_clean_install
+	make_update_bundle
 	make_disk_image
 	compress_image
 	say "Done: dist/spi-$version-$arch.img.xz"

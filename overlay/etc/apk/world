@@ -22,3 +22,5 @@ py3-yarl
 py3-frozenlist
 py3-propcache
 py3-zeroconf
+openssh-keygen
+ca-certificates-bundle

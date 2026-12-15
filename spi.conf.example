@@ -13,3 +13,17 @@
 # Turns SSH on (log in as root, key only). Repeat for several keys.
 # Without any ssh_key, SSH is off.
 #ssh_key=ssh-ed25519 AAAA... you@laptop
+
+# Automatic updates. The player checks for new SPi versions and installs them
+# when no music is playing, then restarts. A version that does not come up is
+# rolled back. Default: on.
+#   on      install new versions
+#   notify  only log that one is available
+#   off     never check
+#auto_update=on
+
+# How big an update is installed automatically. Default: major.
+#   patch   only 0.3.x
+#   minor   anything up to the next major version
+#   major   every release
+#auto_update_level=major

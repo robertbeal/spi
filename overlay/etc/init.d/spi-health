@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+name="SPi health check"
+description="Keeps a newly installed version only if it works, otherwise goes back"
+
+depend() {
+	after spi-setup spi
+}
+
+# Does nothing unless this version is on trial. Then it waits in the background until the
+# network and the player are up, which can take minutes, and decides. It is not run as a
+# daemon because OpenRC would report it as crashed once it has finished.
+start() {
+	ebegin "Starting the health check"
+	(setsid /usr/local/bin/spi-update health </dev/null 2>&1 | logger -t spi-health) >/dev/null 2>&1 &
+	eend 0
+}
