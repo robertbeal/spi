@@ -13,3 +13,12 @@ portaudio
 libpulse
 alsa-lib
 openssl
+py3-cryptography
+py3-cffi
+py3-orjson
+py3-aiohttp
+py3-multidict
+py3-yarl
+py3-frozenlist
+py3-propcache
+py3-zeroconf

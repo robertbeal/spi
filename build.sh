@@ -23,6 +23,8 @@ say() { echo "==> $*"; }
 
 apk add -q --no-cache curl tar xz mtools e2fsprogs sfdisk squashfs-tools \
 	build-base python3-dev py3-pip py3-numpy py3-pillow \
+	py3-cryptography py3-cffi py3-orjson py3-aiohttp py3-multidict py3-yarl \
+	py3-frozenlist py3-propcache py3-zeroconf \
 	portaudio-dev alsa-lib-dev libpulse ffmpeg-dev pkgconf libffi-dev
 
 rm -rf "$work"
