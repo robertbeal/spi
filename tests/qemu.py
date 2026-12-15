@@ -47,6 +47,8 @@ CMDLINE = (
 )
 
 GUEST_HEADER = """\
+# OpenRC's dmesg service drops the console log level to 1 during boot, which hides /dev/kmsg lines.
+dmesg -n 5
 say() { echo "SPITEST $*" >/dev/kmsg; }
 # check NAME SECONDS COMMAND: retry COMMAND every 3s until it succeeds or time runs out
 check() {
