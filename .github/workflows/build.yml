@@ -3,13 +3,28 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   schedule:
     # Weekly, to catch upstream changes (Alpine packages, Sendspin) breaking the image
     - cron: "0 6 * * 1"
 
 jobs:
+  # Keeps the Release PR up to date. Merging that PR tags the release, and the
+  # release job below attaches the images built from that same commit.
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+
   image:
     strategy:
       fail-fast: false
@@ -27,7 +42,9 @@ jobs:
       # Needed for armv7: GitHub's arm64 runners cannot run 32-bit ARM code.
       - uses: docker/setup-qemu-action@v3
       - name: Build image
-        run: docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src alpine:3.25 ./build.sh
+        run: |
+          alpine=$(sed -n 's/^ALPINE_VERSION=[$]{ALPINE_VERSION:-\([0-9]*\.[0-9]*\)\..*/\1/p' build.sh)
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src "alpine:$alpine" ./build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: spi-${{ matrix.arch }}
@@ -51,16 +68,30 @@ jobs:
         run: tests/run.sh
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    if: needs.release-please.outputs.release_created == 'true'
+    needs: [release-please, test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.release-please.outputs.tag_name }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
+      - name: Attach images
+        run: gh release upload "$TAG" dist/* --clobber
+      - name: Add versions to the release notes
+        run: |
+          release=$(echo dist/spi-*-aarch64-release.txt)
+          field() { sed -n "s/^$1=//p" "$release"; }
+          {
+            gh release view "$TAG" --json body --jq .body
+            printf '\n### In this image\n\n- Sendspin %s\n- Alpine Linux %s\n- Linux kernel %s\n' \
+              "$(field sendspin)" "$(field alpine)" "$(field kernel)"
+            printf '\nThe full package list is in the packages.txt files attached below.\n'
+          } >notes.md
+          gh release edit "$TAG" --notes-file notes.md

@@ -1,0 +1,18 @@
+name: pr-title
+
+# The squashed PR title becomes the commit message, and release-please reads it to
+# choose the next version, so it has to be a conventional commit.
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
