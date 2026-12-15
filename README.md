@@ -1,13 +1,15 @@
 # SPi — Sendspin Pi
 
-A ready-made SD card image that turns a Raspberry Pi into a
+A ready-made, minimal, diskless SD card image that turns a Raspberry Pi into a
 [Sendspin](https://www.sendspin-audio.com) speaker for Music Assistant. Flash
-it once, put a small config file on it, plug in your DAC.
+it once, put a small config file on it, plug in your DAC. Because it runs from
+RAM, you can pull the power at any time without corrupting the card.
 
 Inspired by [SASS](https://github.com/Tycho-MEC/SASS) by Tycho-MEC. SPi is a
 fresh implementation, no code is copied from it.
 
-> **Status: early.** The image has not yet been booted on real hardware.
+> **Status: early.** The `aarch64` image is known to work on a Raspberry Pi 3
+> with a HiFiBerry DAC2 HD. Other boards and the `armv7` image are untested.
 > Expect to hit problems, and please report them.
 
 ## Install
@@ -49,7 +51,8 @@ ssh_key=ssh-ed25519 AAAA... you@laptop
   `root` with that key. There is no password login.
 - **USB DACs** work with no setup.
 - **I2S DAC HATs:** put a file called `usercfg.txt` on the `SPI-BOOT` drive with
-  the overlay line for your HAT, for example `dtoverlay=hifiberry-dacplus`.
+  the overlay line for your HAT, for example `dtoverlay=hifiberry-dacplus`
+  (DAC+ / DAC2 Pro) or `dtoverlay=hifiberry-dacplushd` (DAC2 HD).
 
 Pi 1 and Zero (v1) are not supported. ESP32 boards do not need SPi, use
 ESPHome's [sendspin component](https://esphome.io/components/sendspin).
