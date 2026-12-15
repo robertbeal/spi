@@ -68,6 +68,23 @@ ESPHome's [sendspin component](https://esphome.io/components/sendspin).
 - A small `SPI-DATA` partition keeps the player's pairing identity, settings and
   SSH host key between reboots.
 
+## Versions
+
+SPi follows [semantic versioning](https://semver.org). The image bundles
+Sendspin and Alpine Linux, so an update to either ships as a new SPi release. The
+release notes list the versions inside, and so does the
+`spi-release` file on the `SPI-BOOT` drive (`/etc/spi-release` on the Pi):
+
+```ini
+spi=0.2.0
+sendspin=9.1.0
+alpine=3.25.0
+kernel=6.18.66-0-rpi
+arch=aarch64
+```
+
+`spi-packages.txt` next to it lists every package version.
+
 ## Building
 
 Users never need this. The image is built inside an Alpine container of the
@@ -80,17 +97,40 @@ podman run --rm --platform linux/arm/v7 -v "$PWD:/src:z" -w /src alpine:3.25 ./b
 
 The output is `dist/spi-<version>-<arch>.img.xz`. Use `docker` instead of
 `podman` if you like (drop the `:z`, which is only for SELinux hosts). Building
-for another CPU than your own needs `qemu-user-static`.
+for another CPU than your own needs `qemu-user-static`. The container tag has to
+match `ALPINE_VERSION` in `build.sh`, which the build checks.
 
 ```
-build.sh              builds the image
+build.sh              builds the image, and pins the Alpine and Sendspin versions
 overlay/              files that go into the Pi's boot configuration
   etc/apk/world         packages installed at boot
   etc/init.d/           spi-setup (applies spi.conf) and spi (runs Sendspin)
   etc/runlevels/        which services start
   usr/local/bin/spi-run starts the Sendspin daemon
 spi.conf.example      the config file users copy
-.github/workflows/    CI: builds both images, publishes releases on tags
+renovate.json         keeps those two versions up to date
+release-please-*.json settings for the release automation
+.github/workflows/    CI: builds and tests both images, publishes releases
 ```
 
-Push a tag like `v0.1.0` to build both images and publish a release.
+## Releasing
+
+The next version is worked out from the commit messages, which follow
+[Conventional Commits](https://www.conventionalcommits.org):
+
+| Commit                       | Next version |
+|------------------------------|--------------|
+| `fix:`                       | patch        |
+| `feat:`                      | minor        |
+| `feat!:` or `BREAKING CHANGE`| major        |
+| `docs:`, `ci:`, `test:`, ... | no release   |
+
+Until 1.0, a breaking change bumps the minor version.
+
+- [Renovate](https://docs.renovatebot.com) opens a pull request when Sendspin or
+  Alpine has a new release. CI builds and boots the image before you merge it. A
+  patch update commits as `fix(deps):`, a minor one as `feat(deps):`.
+- [release-please](https://github.com/googleapis/release-please) keeps a Release
+  pull request open with the next version and changelog. Merge it when you are
+  happy: it tags the release, and CI attaches both images to it.
+- Use a Conventional Commit title for pull requests, a check enforces it.
