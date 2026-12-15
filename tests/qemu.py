@@ -1,23 +1,25 @@
-"""Boots the image in QEMU's emulated Raspberry Pi and gives tests a root shell on it.
+"""Boots the image in QEMU's emulated Raspberry Pi and collects check results from it.
 
-Two things differ from a real Pi, and both are test-only changes to a *copy* of the image:
+QEMU's serial port never becomes a working terminal for this kernel, so there is no
+interactive shell. Instead the guest runs a script of checks and writes one result
+line per check to the kernel log (/dev/kmsg), which does reach the console.
 
-1. QEMU's serial port is not ready when the kernel starts Alpine's initramfs, so
-   init runs with no stdin/stdout. apk then reuses file descriptor 0 and every
-   package script fails with "fchdir: Not a directory" (Alpine's own untouched Pi
-   image fails the same way in QEMU). We insert one line into init that points its
-   standard streams at /dev/null and /dev/kmsg.
-2. Images have no login (root is locked), so the test apkovl gets an inittab that
-   also starts a root shell on the serial port.
+Test-only changes, all made to a *copy* of the image:
+
+1. Alpine's initramfs init runs with no stdin/stdout in QEMU, so every apk package
+   script fails with "fchdir: Not a directory" (Alpine's own untouched Pi image fails
+   the same way). We insert one line into init that points its streams at /dev/null
+   and /dev/kmsg.
+2. The apkovl gets an inittab that also runs the check script, and the script itself.
 """
 
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
-import uuid
 
 import pexpect
 
@@ -33,19 +35,39 @@ TEST_INITTAB = """\
 ::sysinit:/sbin/openrc sysinit
 ::sysinit:/sbin/openrc boot
 ::once:/sbin/openrc default
-ttyAMA0::respawn:/bin/sh
+::once:/bin/sh /etc/spi-test.sh
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/sbin/openrc shutdown
 """
 
+# printk.devkmsg=on: without it the kernel rate-limits the lines the guest writes.
 CMDLINE = (
     "earlycon=pl011,0x3f201000 console=ttyS1,115200 console=ttyAMA0,115200 "
-    "modules=loop,squashfs,sd-mod,usb-storage"
+    "modules=loop,squashfs,sd-mod,usb-storage printk.devkmsg=on"
 )
 
+GUEST_HEADER = """\
+say() { echo "SPITEST $*" >/dev/kmsg; }
+# check NAME SECONDS COMMAND: retry COMMAND every 3s until it succeeds or time runs out
+check() {
+	name=$1; secs=$2; cmd=$3; waited=0
+	while :; do
+		if out=$(sh -c "$cmd" 2>&1); then say "$name PASS"; return; fi
+		waited=$((waited + 3))
+		[ "$waited" -ge "$secs" ] && break
+		sleep 3
+	done
+	say "$name FAIL $(echo "$out" | tr '\\n' ' ' | cut -c1-300)"
+}
+# The spi service waits for an address and a sound card; the VM has neither.
+ip addr add 10.99.0.1/24 dev lo
+modprobe snd-dummy
+say STARTED
+"""
 
-def _sh(cmd, **kw):
-    return subprocess.run(cmd, shell=True, check=True, **kw)
+
+def _sh(cmd):
+    subprocess.run(cmd, shell=True, check=True)
 
 
 def patch_initramfs(src, dest, workdir):
@@ -59,42 +81,50 @@ def patch_initramfs(src, dest, workdir):
     _sh(f"cd '{root}' && find . | cpio -o -H newc 2>/dev/null | gzip -1 > '{dest}'")
 
 
-def with_test_inittab(apkovl_in, apkovl_out):
+def with_test_files(apkovl_in, apkovl_out, script):
+    def add(tar, name, text, mode):
+        data = text.encode()
+        info = tarfile.TarInfo(name)
+        info.size, info.mode, info.uid, info.gid = len(data), mode, 0, 0
+        tar.addfile(info, io.BytesIO(data))
+
     with tarfile.open(apkovl_in) as src, tarfile.open(apkovl_out, "w:gz") as dst:
         for member in src.getmembers():
             dst.addfile(member, src.extractfile(member) if member.isfile() else None)
-        data = TEST_INITTAB.encode()
-        info = tarfile.TarInfo("etc/inittab")
-        info.size, info.mode, info.uid, info.gid = len(data), 0o644, 0, 0
-        dst.addfile(info, io.BytesIO(data))
+        add(dst, "etc/inittab", TEST_INITTAB, 0o644)
+        add(dst, "etc/spi-test.sh", script, 0o755)
+
+
+def guest_script(checks):
+    lines = [GUEST_HEADER]
+    for name, (seconds, command) in checks.items():
+        lines.append(f"check {name} {seconds} {shlex.quote(command)}\n")
+    lines.append("say DONE\n")
+    return "".join(lines)
 
 
 class VM:
-    def __init__(self, image, workdir, spi_conf):
+    def __init__(self, image, workdir, spi_conf, checks):
         machine, binary, kernel, dtb = MACHINES[image.arch]
-        self.image = image
-        self.workdir = workdir
         self.log_path = os.path.join(workdir, "console.log")
 
         disk = os.path.join(workdir, "disk.img")
         shutil.copyfile(image.path, disk)
         size = os.path.getsize(disk)
-        padded = 1 << (size - 1).bit_length()  # QEMU wants an SD card size that is a power of 2
-        os.truncate(disk, padded)
+        os.truncate(disk, 1 << (size - 1).bit_length())  # QEMU wants a power-of-2 SD card size
 
         copy = type(image)(disk, image.arch)
-        files = {name: os.path.join(workdir, os.path.basename(name)) for name in (kernel, "boot/initramfs-rpi", dtb)}
+        files = {n: os.path.join(workdir, os.path.basename(n)) for n in (kernel, "boot/initramfs-rpi", dtb)}
         for name, dest in files.items():
             copy.read_boot_file(name, dest)
-
         patch_initramfs(files["boot/initramfs-rpi"], os.path.join(workdir, "initramfs"), workdir)
 
-        ovl_in = copy.read_boot_file("spi.apkovl.tar.gz", os.path.join(workdir, "orig.apkovl.tar.gz"))
-        ovl_out = os.path.join(workdir, "spi.apkovl.tar.gz")
-        with_test_inittab(ovl_in, ovl_out)
+        original = copy.read_boot_file("spi.apkovl.tar.gz", os.path.join(workdir, "orig.apkovl.tar.gz"))
+        patched = os.path.join(workdir, "spi.apkovl.tar.gz")
+        with_test_files(original, patched, guest_script(checks))
         conf = os.path.join(workdir, "spi.conf")
         open(conf, "w").write(spi_conf)
-        copy.write_boot_file(ovl_out, "spi.apkovl.tar.gz")
+        copy.write_boot_file(patched, "spi.apkovl.tar.gz")
         copy.write_boot_file(conf, "spi.conf")
 
         cmd = [
@@ -104,32 +134,16 @@ class VM:
             "-append", CMDLINE, "-display", "none", "-monitor", "none", "-serial", "stdio",
         ]
         self.log = open(self.log_path, "wb")
-        self.child = pexpect.spawn(cmd[0], cmd[1:], timeout=600)
+        self.child = pexpect.spawn(cmd[0], cmd[1:], timeout=900)
         self.child.logfile_read = self.log
 
-    def wait_for_shell(self, timeout=600):
-        end = self.child.timeout
-        self.child.timeout = timeout
-        marker = "READY_" + uuid.uuid4().hex[:6]
-        try:
-            for _ in range(60):
-                self.child.sendline(f"echo {marker}_$((6*7))")
-                if self.child.expect([f"{marker}_42", pexpect.TIMEOUT], timeout=timeout / 60) == 0:
-                    return
-            raise AssertionError("no shell on the serial console\n" + self.console()[-3000:])
-        finally:
-            self.child.timeout = end
+    def wait_until_done(self, timeout=900):
+        self.child.expect(r"SPITEST DONE", timeout=timeout)
 
-    def run(self, cmd, timeout=60):
-        """Run a command in the guest, return (exit code, output)."""
-        token = uuid.uuid4().hex[:8]
-        self.child.sendline(f"{cmd}; echo {token}_$?")
-        self.child.expect(rf"{token}_(\d+)\r?\n", timeout=timeout)
-        code = int(self.child.match.group(1))
-        out = self.child.before.decode(errors="replace")
-        # drop the echoed command line, keep the output
-        out = out.split("\n", 1)[1] if "\n" in out else ""
-        return code, re.sub(r"\r", "", out).strip()
+    def results(self):
+        """{check name: (passed, detail)} from the lines the guest wrote."""
+        found = re.findall(r"SPITEST (\w+) (PASS|FAIL)([^\r\n]*)", self.console())
+        return {name: (state == "PASS", detail.strip()) for name, state, detail in found}
 
     def console(self):
         self.log.flush()

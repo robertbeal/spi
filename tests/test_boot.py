@@ -1,10 +1,10 @@
 """Boots the real image in QEMU (an emulated Raspberry Pi) and checks what comes up.
 
-Slow: a boot takes a few minutes because the CPU is emulated.
+Slow: a boot takes several minutes because the CPU is emulated. The checks run
+inside the guest (see qemu.py) and are reported back one by one.
 """
 
 import shutil
-import time
 
 import pytest
 
@@ -22,85 +22,57 @@ wifi_country=GB
 ssh_key={SSH_KEY}
 """
 
+WIFI = "/etc/wpa_supplicant/spi.conf"
+
+# name: (seconds to keep retrying, shell command that must succeed in the guest)
+CHECKS = {
+    "hostname": (10, "hostname | grep -q '^spi-'"),
+    "sendspin_bundle_mounted": (10, "mount | grep -q ' /opt/spi type squashfs'"),
+    "data_partition_mounted": (10, "mount | grep -q ' /var/lib/spi type ext4'"),
+    "player_name": (10, f"[ \"$(cat /run/spi/name)\" = '{PLAYER_NAME}' ]"),
+    "wifi_config": (10, (
+        f"grep -q 'ssid={SSID.encode().hex()}' {WIFI} && grep -q 'country=GB' {WIFI} && "
+        f"grep -q 'psk=' {WIFI} && ! grep -q 'correct horse' {WIFI} && grep -q wlan0 /etc/network/interfaces"
+    )),
+    "ssh_key_installed": (10, f"grep -qF '{SSH_KEY}' /root/.ssh/authorized_keys"),
+    "ssh_password_login_off": (10, "grep -q 'PasswordAuthentication no' /etc/ssh/sshd_config.d/10-spi.conf"),
+    "sshd_running": (180, "pgrep -x sshd"),
+    "python_imports": (300, "/opt/spi/venv/bin/python -c 'import sendspin, numpy, av, sounddevice, pulsectl_asyncio'"),
+    "sendspin_running": (300, "pgrep -f 'sendspin daemon'"),
+    "sendspin_settings": (30, (
+        "a=$(tr '\\0' ' ' </proc/$(pgrep -f 'sendspin daemon' | head -n 1)/cmdline) && "
+        f"echo \"$a\" | grep -q -- '--name {PLAYER_NAME}' && "
+        "echo \"$a\" | grep -q -- '--settings-dir /var/lib/spi/sendspin'"
+    )),
+}
+
 
 @pytest.fixture(scope="module")
 def vm(image, tmp_path_factory):
-    machine = qemu.MACHINES[image.arch]
-    if shutil.which(machine[1]) is None:
-        pytest.skip(f"{machine[1]} not installed")
-    machine = qemu.VM(image, str(tmp_path_factory.mktemp("vm")), SPI_CONF)
+    binary = qemu.MACHINES[image.arch][1]
+    if shutil.which(binary) is None:
+        pytest.skip(f"{binary} not installed")
+    machine = qemu.VM(image, str(tmp_path_factory.mktemp("vm")), SPI_CONF, CHECKS)
     try:
-        machine.wait_for_shell()
-        # No network or sound card in the VM: give the spi service the two things it waits for.
-        machine.run("ip addr add 10.99.0.1/24 dev lo; modprobe snd-dummy 2>&1 | tail -1")
+        machine.wait_until_done()
         yield machine
+    except Exception:
+        print(machine.console()[-6000:])
+        raise
     finally:
         machine.close()
-
-
-def sh(vm, cmd, ok=True):
-    code, out = vm.run(cmd)
-    if ok:
-        assert code == 0, f"`{cmd}` exited {code}:\n{out}"
-    return out
-
-
-def wait_for(vm, cmd, seconds=180):
-    """Poll a command until it succeeds."""
-    end = time.time() + seconds
-    while time.time() < end:
-        code, out = vm.run(cmd)
-        if code == 0:
-            return out
-        time.sleep(3)
-    raise AssertionError(f"`{cmd}` never succeeded\n{vm.console()[-3000:]}")
 
 
 def test_packages_installed_without_errors(vm):
     log = vm.console()
     assert "Installing packages to root filesystem: ok" in log
     assert "completed with errors" not in log
-    assert "ERROR:" not in log, [l for l in log.splitlines() if "ERROR:" in l]
+    assert "ERROR:" not in log, [line for line in log.splitlines() if "ERROR:" in line]
 
 
-def test_hostname(vm):
-    assert sh(vm, "hostname").startswith("spi-")
-
-
-def test_sendspin_bundle_is_mounted(vm):
-    assert "squashfs" in sh(vm, "mount | grep ' /opt/spi '")
-
-
-def test_data_partition_is_mounted(vm):
-    assert "ext4" in sh(vm, "mount | grep ' /var/lib/spi '")
-
-
-def test_player_name(vm):
-    assert sh(vm, "cat /run/spi/name") == PLAYER_NAME
-
-
-def test_wifi_config(vm):
-    conf = sh(vm, "cat /etc/wpa_supplicant/spi.conf")
-    assert f"ssid={SSID.encode().hex()}" in conf
-    assert "country=GB" in conf
-    assert "psk=" in conf
-    assert "correct horse" not in conf
-    assert "wlan0" in sh(vm, "cat /etc/network/interfaces")
-
-
-def test_ssh_is_enabled_for_the_key(vm):
-    assert SSH_KEY in sh(vm, "cat /root/.ssh/authorized_keys")
-    assert "PasswordAuthentication no" in sh(vm, "cat /etc/ssh/sshd_config.d/10-spi.conf")
-    wait_for(vm, "pgrep -x sshd")
-
-
-def test_python_environment_imports(vm):
-    sh(vm, "/opt/spi/venv/bin/python -c 'import sendspin, numpy, av, sounddevice, pulsectl_asyncio'")
-
-
-def test_sendspin_daemon_runs_with_our_settings(vm):
-    wait_for(vm, "pgrep -f 'sendspin daemon'")
-    time.sleep(10)  # still running after the first seconds, so it did not crash on start
-    args = sh(vm, "tr '\\0' ' ' </proc/$(pgrep -f 'sendspin daemon' | head -n 1)/cmdline")
-    assert f"--name {PLAYER_NAME}" in args
-    assert "--settings-dir /var/lib/spi/sendspin" in args
+@pytest.mark.parametrize("name", CHECKS)
+def test_guest_check(vm, name):
+    results = vm.results()
+    assert name in results, f"check {name} never reported"
+    passed, detail = results[name]
+    assert passed, f"{name} failed in the guest: {detail}"
