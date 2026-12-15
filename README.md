@@ -94,7 +94,3 @@ spi.conf.example      the config file users copy
 ```
 
 Push a tag like `v0.1.0` to build both images and publish a release.
-
-## License
-
-MIT
