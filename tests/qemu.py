@@ -49,7 +49,7 @@ def _sh(cmd, **kw):
 
 
 def patch_initramfs(src, dest, workdir):
-    root = os.path.join(workdir, "initramfs")
+    root = os.path.join(workdir, "initramfs-root")
     os.makedirs(root)
     _sh(f"gunzip -c '{src}' | (cd '{root}' && cpio -id 2>/dev/null)")
     init_path = os.path.join(root, "init")
