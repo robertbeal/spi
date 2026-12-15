@@ -6,6 +6,8 @@ import tarfile
 
 import pytest
 
+from conftest import ROOT
+
 REQUIRED_BOOT_FILES = [
     "config.txt",
     "cmdline.txt",
@@ -14,6 +16,8 @@ REQUIRED_BOOT_FILES = [
     "boot/modloop-rpi",
     "spi.apkovl.tar.gz",
     "spi.conf.example",
+    "spi-release",
+    "spi-packages.txt",
     "spi/sendspin.squashfs",
     "apks/main/.boot_repository",
     "apks/community/.boot_repository",
@@ -107,3 +111,32 @@ def test_sendspin_bundle_contains_the_player(image, tmp_path):
     assert "squashfs-root/venv/bin/sendspin" in listing
     assert "site-packages/sendspin/" in listing
     assert os.path.getsize(bundle) > 10_000_000
+
+
+def read_release(text):
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+def test_release_file_says_what_is_in_the_image(image, tmp_path):
+    image.read_boot_file("spi-release", str(tmp_path / "spi-release"))
+    info = read_release((tmp_path / "spi-release").read_text())
+    with open(os.path.join(ROOT, "VERSION")) as f:
+        assert info["spi"] == f.read().strip()
+    assert info["arch"] == image.arch
+    for key in ["sendspin", "alpine", "kernel"]:
+        assert info[key], key
+
+
+def test_release_file_is_also_on_the_pi(apkovl, tmp_path, image):
+    members, tar = apkovl
+    on_the_pi = read_release(tar.extractfile("etc/spi-release").read().decode())
+    image.read_boot_file("spi-release", str(tmp_path / "spi-release"))
+    assert on_the_pi == read_release((tmp_path / "spi-release").read_text())
+
+
+def test_package_list(image, tmp_path):
+    image.read_boot_file("spi-packages.txt", str(tmp_path / "spi-packages.txt"))
+    text = (tmp_path / "spi-packages.txt").read_text()
+    assert "# Alpine packages" in text and "# Python packages" in text
+    assert any(line.startswith("python3-3.") for line in text.splitlines())
+    assert any(line.startswith("sendspin==") for line in text.splitlines())

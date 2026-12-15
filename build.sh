@@ -9,7 +9,9 @@
 set -eu
 cd "$(dirname "$0")"
 
+# renovate: datasource=docker depName=alpine
 ALPINE_VERSION=${ALPINE_VERSION:-3.25.0}
+# renovate: datasource=pypi depName=sendspin
 SENDSPIN_VERSION=${SENDSPIN_VERSION:-9.1.0}
 
 arch=$(apk --print-arch)
@@ -21,6 +23,13 @@ mirror=$(sed -n 's|/main$||p' /etc/apk/repositories | head -n 1)
 
 say() { echo "==> $*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
+
+check_container() {
+	case $(cat /etc/alpine-release) in
+	"${ALPINE_VERSION%.*}".*) ;;
+	*) die "building Alpine $ALPINE_VERSION needs the alpine:${ALPINE_VERSION%.*} container, this is $(cat /etc/alpine-release)" ;;
+	esac
+}
 
 install_build_tools() {
 	apk add -q --no-cache curl tar xz mtools e2fsprogs sfdisk squashfs-tools \
@@ -70,6 +79,7 @@ fetch_packages() {
 	# shellcheck disable=SC2086
 	apk fetch -q --root "$work/fetchroot" --keys-dir /etc/apk/keys \
 		--repositories-file /etc/apk/repositories --recursive --output "$work/dl" alpine-base $world
+	ls "$work/dl" | sed 's/\.apk$//' >"$work/alpine-packages.txt"
 }
 
 # The Pi installs from Alpine's own signed indexes, so each package goes next to
@@ -91,6 +101,27 @@ sort_packages_into_repos() {
 		ls "$work/dl" >&2
 		exit 1
 	fi
+}
+
+# spi-release (short, key=value) and spi-packages.txt (every package) record what is in the image.
+write_manifest() {
+	say "Manifest"
+	for f in "$work"/sd/boot/config-*; do kernel=${f##*/config-}; done
+	cat >"$work/overlay/etc/spi-release" <<EOF
+spi=$version
+sendspin=$SENDSPIN_VERSION
+alpine=$ALPINE_VERSION
+kernel=$kernel
+arch=$arch
+EOF
+	cp "$work/overlay/etc/spi-release" "$work/sd/spi-release"
+	{
+		echo "# Alpine packages"
+		cat "$work/alpine-packages.txt"
+		echo
+		echo "# Python packages (Sendspin bundle)"
+		/opt/spi/venv/bin/pip freeze --local
+	} >"$work/sd/spi-packages.txt"
 }
 
 write_boot_config() {
@@ -147,15 +178,19 @@ compress_image() {
 	xz -T0 -6 "$img"
 	mv "$img.xz" "$out/"
 	(cd "$out" && sha256sum "spi-$version-$arch.img.xz" >"spi-$version-$arch.img.xz.sha256")
+	cp "$work/sd/spi-release" "$out/spi-$version-$arch-release.txt"
+	cp "$work/sd/spi-packages.txt" "$out/spi-$version-$arch-packages.txt"
 }
 
 main() {
+	check_container
 	install_build_tools
 	prepare_workdir
 	fetch_alpine_boot_files
 	build_sendspin_bundle
 	fetch_packages
 	sort_packages_into_repos
+	write_manifest
 	write_boot_config
 	check_clean_install
 	make_disk_image
