@@ -12,7 +12,12 @@ pytestmark = pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shel
 
 SCRIPTS = ["build.sh", "overlay/usr/local/bin/spi-run"]
 # OpenRC scripts use variables openrc-run defines for them, which shellcheck can't see.
-OPENRC = ["overlay/etc/init.d/spi", "overlay/etc/init.d/spi-setup"]
+OPENRC = [
+    "overlay/etc/init.d/spi",
+    "overlay/etc/init.d/spi-setup",
+    "overlay/etc/init.d/spi-update",
+    "overlay/etc/init.d/spi-health",
+]
 
 
 def shellcheck(*files, exclude=""):

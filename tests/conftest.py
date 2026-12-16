@@ -4,8 +4,10 @@ import glob
 import json
 import lzma
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 
 import pytest
 
@@ -35,12 +37,31 @@ class Image:
         out = self._mtools("mdir", "-/", "-b", "-a", "::")
         return {line.removeprefix("::/") for line in out.splitlines() if line}
 
+    def boot_used_bytes(self, folder=""):
+        """Bytes in all the files under a folder of the boot partition."""
+        out = self._mtools("mdir", "-/", "-a", f"::{folder}")
+        return int(re.search(r"^\s*\d+ files\s+([\d\s]+) bytes\s*$", out, re.M).group(1).replace(" ", ""))
+
+    def boot_free_bytes(self):
+        out = self._mtools("mdir", "::")
+        return int(re.search(r"^\s*([\d\s]+) bytes free", out, re.M).group(1).replace(" ", ""))
+
     def read_boot_file(self, name, dest):
         self._mtools("mcopy", "-n", f"::{name}", dest)
         return dest
 
     def write_boot_file(self, source, name):
         self._mtools("mcopy", "-o", source, f"::{name}")
+
+    def make_boot_dir(self, name):
+        self._mtools("mmd", f"::{name}")
+
+    def write_boot_text(self, name, text):
+        """Create or replace a small text file on the boot partition."""
+        with tempfile.NamedTemporaryFile("w") as f:
+            f.write(text)
+            f.flush()
+            self.write_boot_file(f.name, name)
 
     def boot_label(self):
         out = self._mtools("minfo", "::")
@@ -74,4 +95,6 @@ def image(tmp_path_factory):
     path = str(tmp_path_factory.mktemp("image") / "spi.img")
     with lzma.open(source) as src, open(path, "wb") as dst:
         shutil.copyfileobj(src, dst)
-    return Image(path, arch)
+    image = Image(path, arch)
+    image.source = source
+    return image

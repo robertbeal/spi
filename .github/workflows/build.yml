@@ -78,10 +78,29 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.release-please.outputs.tag_name }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # Players only install updates signed with this key. Its public half is baked into
+      # every image (overlay/etc/spi/allowed_signers), so check that the two match.
+      - name: Sign the update manifests
+        env:
+          SIGNING_KEY: ${{ secrets.SPI_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::SPI_SIGNING_KEY is not set, players could not install this release"
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" >"$RUNNER_TEMP/key"
+          for manifest in dist/*-update.json; do
+            ssh-keygen -Y sign -f "$RUNNER_TEMP/key" -n spi-update "$manifest"
+            ssh-keygen -Y verify -f overlay/etc/spi/allowed_signers -I spi-release -n spi-update \
+              -s "$manifest.sig" <"$manifest"
+          done
+          rm "$RUNNER_TEMP/key"
       - name: Attach images
         run: gh release upload "$TAG" dist/* --clobber
       - name: Add versions to the release notes

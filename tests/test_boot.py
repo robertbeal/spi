@@ -20,6 +20,8 @@ wifi_ssid={SSID}
 wifi_password=correct horse battery
 wifi_country=GB
 ssh_key={SSH_KEY}
+auto_update=notify
+auto_update_level=minor
 """
 
 WIFI = "/etc/wpa_supplicant/spi.conf"
@@ -39,6 +41,15 @@ CHECKS = {
     "sshd_running": (180, "pgrep -x sshd"),
     "python_imports": (300, "/opt/spi/venv/bin/python -c 'import sendspin, numpy, av, sounddevice, pulsectl_asyncio'"),
     "sendspin_running": (300, "pgrep -f 'sendspin daemon'"),
+    "sendspin_bundle_from_the_slot": (10, (
+        "slot=$(tr ' ' '\\n' </proc/cmdline | sed -n 's/^spi_slot=//p') && [ -n \"$slot\" ] && "
+        "losetup -a | grep -q \"/slots/$slot/spi/sendspin.squashfs\""
+    )),
+    "modloop_from_the_slot": (10, "losetup -a | grep -q '/slots/.*/boot/modloop-rpi'"),
+    "update_settings_written": (10, "[ \"$(cat /run/spi/auto_update)\" = notify ] && [ \"$(cat /run/spi/auto_update_level)\" = minor ]"),
+    "updater_runs": (60, "/usr/local/bin/spi-update status | grep -q 'auto_update=notify auto_update_level=minor'"),
+    "updater_can_verify_signatures": (10, "grep -q ssh-ed25519 /etc/spi/allowed_signers && command -v ssh-keygen"),
+    "update_services_running": (120, "rc-service spi-update status && rc-service spi-health status | grep -q started"),
     "sendspin_settings": (30, (
         "a=$(tr '\\0' ' ' </proc/$(pgrep -f 'sendspin daemon' | head -n 1)/cmdline) && "
         f"echo \"$a\" | grep -q -- '--name {PLAYER_NAME}' && "

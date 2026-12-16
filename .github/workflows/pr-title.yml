@@ -3,7 +3,7 @@ name: pr-title
 # The squashed PR title becomes the commit message, and release-please reads it to
 # choose the next version, so it has to be a conventional commit.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:

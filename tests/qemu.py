@@ -20,10 +20,11 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tempfile
 
 import pexpect
 
-# machine, qemu binary, kernel, device tree
+# machine, qemu binary, kernel, device tree (kernel and device tree sit in the active slot)
 MACHINES = {
     "aarch64": ("raspi3b", "qemu-system-aarch64", "boot/vmlinuz-rpi", "bcm2710-rpi-3-b.dtb"),
     "armv7": ("raspi2b", "qemu-system-arm", "boot/vmlinuz-rpi", "bcm2709-rpi-2-b.dtb"),
@@ -41,9 +42,8 @@ TEST_INITTAB = """\
 """
 
 # printk.devkmsg=on: without it the kernel rate-limits the lines the guest writes.
-CMDLINE = (
-    "earlycon=pl011,0x3f201000 console=ttyS1,115200 console=ttyAMA0,115200 "
-    "modules=loop,squashfs,sd-mod,usb-storage printk.devkmsg=on"
+TEST_CMDLINE = (
+    "earlycon=pl011,0x3f201000 console=ttyS1,115200 console=ttyAMA0,115200 printk.devkmsg=on"
 )
 
 GUEST_HEADER = """\
@@ -70,6 +70,21 @@ say STARTED
 
 def _sh(cmd):
     subprocess.run(cmd, shell=True, check=True)
+
+
+def active_slot(image):
+    """The slot directory the firmware would boot, e.g. 'slots/0.3.0/'."""
+    with tempfile.TemporaryDirectory() as tmp:
+        text = open(image.read_boot_file("slot.txt", os.path.join(tmp, "slot.txt"))).read()
+    match = re.search(r"^os_prefix=(\S+)$", text, re.M)
+    assert match, f"no os_prefix in slot.txt: {text!r}"
+    return match.group(1)
+
+
+def test_cmdline(slot_cmdline):
+    """The slot's own cmdline.txt, with the console set up for QEMU instead of a screen."""
+    words = [w for w in slot_cmdline.split() if w != "quiet" and not w.startswith("console=")]
+    return " ".join(words + [TEST_CMDLINE])
 
 
 def patch_initramfs(src, dest, workdir):
@@ -106,7 +121,7 @@ def guest_script(checks):
 
 
 class VM:
-    def __init__(self, image, workdir, spi_conf, checks):
+    def __init__(self, image, workdir, spi_conf, checks, prepare=None, no_reboot=False):
         machine, binary, kernel, dtb = MACHINES[image.arch]
         self.log_path = os.path.join(workdir, "console.log")
 
@@ -114,30 +129,41 @@ class VM:
         shutil.copyfile(image.path, disk)
         size = os.path.getsize(disk)
         os.truncate(disk, 1 << (size - 1).bit_length())  # QEMU wants a power-of-2 SD card size
+        self.disk = disk
 
         copy = type(image)(disk, image.arch)
+        slot = self.slot = active_slot(copy)
+        if prepare:
+            prepare(copy)
         files = {n: os.path.join(workdir, os.path.basename(n)) for n in (kernel, "boot/initramfs-rpi", dtb)}
         for name, dest in files.items():
-            copy.read_boot_file(name, dest)
+            copy.read_boot_file(slot + name, dest)
         patch_initramfs(files["boot/initramfs-rpi"], os.path.join(workdir, "initramfs"), workdir)
+        slot_cmdline = open(copy.read_boot_file(slot + "cmdline.txt", os.path.join(workdir, "cmdline.txt"))).read()
 
-        original = copy.read_boot_file("spi.apkovl.tar.gz", os.path.join(workdir, "orig.apkovl.tar.gz"))
+        original = copy.read_boot_file(slot + "spi.apkovl.tar.gz", os.path.join(workdir, "orig.apkovl.tar.gz"))
         patched = os.path.join(workdir, "spi.apkovl.tar.gz")
         with_test_files(original, patched, guest_script(checks))
         conf = os.path.join(workdir, "spi.conf")
         open(conf, "w").write(spi_conf)
-        copy.write_boot_file(patched, "spi.apkovl.tar.gz")
+        copy.write_boot_file(patched, slot + "spi.apkovl.tar.gz")
         copy.write_boot_file(conf, "spi.conf")
 
         cmd = [
             binary, "-M", machine, "-m", "1G", "-smp", "4",
             "-kernel", files[kernel], "-initrd", os.path.join(workdir, "initramfs"),
             "-dtb", files[dtb], "-drive", f"file={disk},format=raw,if=sd",
-            "-append", CMDLINE, "-display", "none", "-monitor", "none", "-serial", "stdio",
+            "-append", test_cmdline(slot_cmdline), "-display", "none", "-monitor", "none", "-serial", "stdio",
         ]
+        if no_reboot:
+            cmd.append("-no-reboot")
         self.log = open(self.log_path, "wb")
         self.child = pexpect.spawn(cmd[0], cmd[1:], timeout=900)
         self.child.logfile_read = self.log
+
+    def wait_until_it_reboots(self, timeout=900):
+        """With -no-reboot QEMU exits when the guest reboots."""
+        self.child.expect(pexpect.EOF, timeout=timeout)
 
     def wait_until_done(self, timeout=900):
         self.child.expect(r"SPITEST DONE", timeout=timeout)

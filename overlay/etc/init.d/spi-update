@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+
+name="SPi updater"
+description="Installs new SPi versions in the spare slot"
+
+supervisor=supervise-daemon
+command=/usr/local/bin/spi-update
+command_args=daemon
+respawn_delay=60
+respawn_max=0
+output_logger="logger -t spi-update"
+error_logger="logger -t spi-update"
+
+depend() {
+	use net
+	after spi-setup spi chronyd
+}

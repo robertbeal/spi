@@ -54,19 +54,50 @@ ssh_key=ssh-ed25519 AAAA... you@laptop
   the overlay line for your HAT, for example `dtoverlay=hifiberry-dacplus`
   (DAC+ / DAC2 Pro) or `dtoverlay=hifiberry-dacplushd` (DAC2 HD).
 
+Boot from an SD card: the kernel command line names the card as `mmcblk0`.
 Pi 1 and Zero (v1) are not supported. ESP32 boards do not need SPi, use
 ESPHome's [sendspin component](https://esphome.io/components/sendspin).
 
 ## How it works
 
 - Built on Alpine Linux in **diskless** mode: the system runs from RAM and the
-  SD card is only read, so pulling the power cannot corrupt it.
+  SD card is only read, except while an update is installed, so pulling the power
+  cannot corrupt it.
 - Everything is installed from the card at boot, so it needs no internet to
   start. Sendspin and its Python libraries are one read-only file,
   `spi/sendspin.squashfs`.
+- The boot partition holds whole systems side by side (`slots/<version>/`), so an
+  update never overwrites the one that is running.
 - `spi.conf` is read on every boot, so there is nothing to save.
 - A small `SPI-DATA` partition keeps the player's pairing identity, settings and
   SSH host key between reboots.
+
+## Updates
+
+A running player updates itself. Every 12 hours it looks for a newer SPi release on
+GitHub, downloads it into a spare slot on the SD card, and checks that every file
+matches the checksums in a manifest signed by the SPi release key. It waits for the
+music to stop, then switches over and restarts.
+
+The new version then has to prove itself: the network and the Sendspin player must
+come up and stay up for 30 seconds. If they do not, or if it keeps failing to start,
+the player goes back to the old version and never tries that one again. Otherwise
+the old version is deleted to make room for the next update.
+
+```ini
+auto_update=on          # on (default), notify (only log it), off
+auto_update_level=major # major (default, every release), minor, patch
+```
+
+`spi-update status` shows what is running, `spi-update check` looks for a release,
+and `spi-update install` installs one right away. Over SSH, `cat /var/lib/spi/update.log`
+shows what happened.
+
+What an update does not replace is the Pi's GPU firmware (`start.elf` and friends)
+and `config.txt`, which stay as flashed. And if a new version fails so early that
+nothing can roll it back (it never gets as far as starting), put the card in a
+computer and write the old version into `slot.txt` on `SPI-BOOT`, for example
+`os_prefix=slots/0.2.0/`, if that folder is still there.
 
 ## Versions
 
@@ -108,6 +139,8 @@ overlay/              files that go into the Pi's boot configuration
   etc/runlevels/        which services start
   usr/local/bin/spi-run starts the Sendspin daemon
 spi.conf.example      the config file users copy
+overlay/usr/local/bin/spi-update   the updater, tested by tests/test_update.py
+overlay/etc/spi/      the public key that updates must be signed with
 renovate.json         keeps those two versions up to date
 release-please-*.json settings for the release automation
 .github/workflows/    CI: builds and tests both images, publishes releases
@@ -133,3 +166,7 @@ Until 1.0, a breaking change bumps the minor version.
 - [release-please](https://github.com/googleapis/release-please) keeps a Release
   pull request open with the next version and changelog.
 - Use a Conventional Commit title for pull requests, a check enforces it.
+- The release job signs each update manifest with the private key in the repository
+  secret `SPI_SIGNING_KEY`. Its public half is `overlay/etc/spi/allowed_signers`,
+  which every image carries. Losing the secret means players cannot take updates
+  until they are reflashed with a new key.
