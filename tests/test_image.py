@@ -122,6 +122,15 @@ def test_every_package_is_in_a_repository(image):
         assert p.split("/")[4] == image.arch
 
 
+def test_every_package_is_intact(image, tmp_path):
+    # a damaged package is only noticed when the Pi installs it at boot, and then the player never starts
+    packages = [f for f in image.boot_files() if f.startswith(SLOT + "apks/") and f.endswith(".apk")]
+    dest = tmp_path / "package.apk"
+    for p in packages:
+        image.read_boot_file(p, str(dest))
+        assert subprocess.run(["gzip", "-t", str(dest)], capture_output=True).returncode == 0, p
+
+
 def test_no_wifi_secrets_or_user_config_shipped(image):
     files = image.boot_files()
     assert "spi.conf" not in files, "users create spi.conf, the image must not ship one"
