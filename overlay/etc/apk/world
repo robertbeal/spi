@@ -24,3 +24,5 @@ py3-propcache
 py3-zeroconf
 openssh-keygen
 ca-certificates-bundle
+libstdc++
+avahi-compat-libdns_sd

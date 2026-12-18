@@ -40,6 +40,7 @@ CHECKS = {
     "ssh_password_login_off": (10, "grep -q 'PasswordAuthentication no' /etc/ssh/sshd_config.d/10-spi.conf"),
     "sshd_running": (180, "pgrep -x sshd"),
     "python_imports": (300, "/opt/spi/venv/bin/python -c 'import sendspin, numpy, av, sounddevice, pulsectl_asyncio'"),
+    "sendspin_cli_runs": (300, "/opt/spi/bin/sendspin-cli --version | grep -q '^sendspin-cli '"),
     "sendspin_running": (300, "pgrep -f 'sendspin daemon'"),
     "sendspin_bundle_from_the_slot": (10, (
         "slot=$(tr ' ' '\\n' </proc/cmdline | sed -n 's/^spi_slot=//p') && [ -n \"$slot\" ] && "
