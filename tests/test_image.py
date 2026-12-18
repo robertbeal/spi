@@ -205,7 +205,7 @@ def test_release_file_says_what_is_in_the_image(image, tmp_path):
     with open(os.path.join(ROOT, "VERSION")) as f:
         assert info["spi"] == f.read().strip()
     assert info["arch"] == image.arch
-    for key in ["sendspin", "alpine", "kernel"]:
+    for key in ["sendspin", "sendspin_cli", "alpine", "kernel"]:
         assert info[key], key
 
 
@@ -222,6 +222,7 @@ def test_package_list(image, tmp_path):
     assert "# Alpine packages" in text and "# Python packages" in text
     assert any(line.startswith("python3-3.") for line in text.splitlines())
     assert any(line.startswith("sendspin==") for line in text.splitlines())
+    assert any(line.startswith("sendspin-cli ") for line in text.splitlines())
 
 
 @pytest.fixture(scope="module")

@@ -13,6 +13,9 @@ cd "$(dirname "$0")"
 ALPINE_VERSION=${ALPINE_VERSION:-3.25.0}
 # renovate: datasource=pypi depName=sendspin
 SENDSPIN_VERSION=${SENDSPIN_VERSION:-9.1.0}
+# The C++ player, built next to the Python one so it can be tried before it replaces it.
+# renovate: datasource=github-tags depName=Sendspin/sendspin-cpp-cli
+SENDSPIN_CLI_VERSION=${SENDSPIN_CLI_VERSION:-v1.0.1}
 
 arch=$(apk --print-arch)
 version=$(cat VERSION)
@@ -40,7 +43,8 @@ install_build_tools() {
 		build-base python3-dev py3-pip py3-numpy py3-pillow \
 		py3-cryptography py3-cffi py3-orjson py3-aiohttp py3-multidict py3-yarl \
 		py3-frozenlist py3-propcache py3-zeroconf \
-		portaudio-dev alsa-lib-dev libpulse ffmpeg-dev pkgconf libffi-dev
+		portaudio-dev alsa-lib-dev libpulse ffmpeg-dev pkgconf libffi-dev \
+		cmake git linux-headers avahi-dev
 }
 
 prepare_workdir() {
@@ -83,6 +87,28 @@ build_sendspin_bundle() {
 	done
 	mkdir "$slot/spi"
 	mksquashfs /opt/spi "$slot/spi/sendspin.squashfs" -noappend -quiet
+}
+
+# ALSA output and mDNS only: the Pi has no use for the PortAudio, PulseAudio or PipeWire backends,
+# the terminal UI or the tests, and leaving them out keeps the binary and its dependencies small.
+# CMake fetches sendspin-cpp and its other sources while configuring.
+build_sendspin_cli() {
+	say "sendspin-cli $SENDSPIN_CLI_VERSION"
+	src=$work/sendspin-cli
+	git clone -q --depth 1 --branch "$SENDSPIN_CLI_VERSION" https://github.com/Sendspin/sendspin-cpp-cli.git "$src"
+	cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release \
+		-DSENDSPIN_CLI_WITH_PORTAUDIO=OFF -DSENDSPIN_CLI_WITH_PULSE=OFF -DSENDSPIN_CLI_WITH_PIPEWIRE=OFF \
+		-DSENDSPIN_CLI_WITH_TUI=OFF -DSENDSPIN_CLI_BUILD_TESTS=OFF >"$work/cmake.log" 2>&1 ||
+		{ tail -n 40 "$work/cmake.log"; die "cannot configure sendspin-cli"; }
+	grep -q 'audio backends: .*alsa' "$work/cmake.log" || die "sendspin-cli was built without ALSA"
+	grep -q 'mDNS: dns_sd' "$work/cmake.log" || die "sendspin-cli was built without mDNS"
+	cmake --build "$src/build" -j"$(nproc)" >"$work/cmake-build.log" 2>&1 ||
+		{ tail -n 40 "$work/cmake-build.log"; die "cannot build sendspin-cli"; }
+	install -D -s -m 755 "$src/build/sendspin-cli" /opt/spi/bin/sendspin-cli
+	/opt/spi/bin/sendspin-cli --version
+	ls -l /opt/spi/bin/sendspin-cli
+	# the packages the Pi needs to run it, which spi.apkovl's world file has to carry
+	readelf -d /opt/spi/bin/sendspin-cli | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
 }
 
 # Works out the package list ($world) and downloads those packages plus their dependencies.
@@ -134,6 +160,7 @@ write_manifest() {
 	cat >"$work/overlay/etc/spi-release" <<EOF
 spi=$version
 sendspin=$SENDSPIN_VERSION
+sendspin_cli=${SENDSPIN_CLI_VERSION#v}
 alpine=$ALPINE_VERSION
 kernel=$kernel
 arch=$arch
@@ -145,6 +172,9 @@ EOF
 		echo
 		echo "# Python packages (Sendspin bundle)"
 		/opt/spi/venv/bin/pip freeze --local
+		echo
+		echo "# C++ player"
+		echo "sendspin-cli ${SENDSPIN_CLI_VERSION#v}"
 	} >"$slot/spi-packages.txt"
 }
 
@@ -180,6 +210,12 @@ check_clean_install() {
 		echo "WARNING: python import check failed:"
 		cat "$work/import.log"
 	fi
+
+	# Unlike the Python check this one fails the build: it only passes if every library the
+	# binary links against is in the package list, and a missing one would not show until a Pi runs it.
+	chroot "$work/sim" /opt/spi/bin/sendspin-cli --version >"$work/cli.log" 2>&1 ||
+		{ cat "$work/cli.log"; die "sendspin-cli does not run in a clean root, a package is missing from overlay/etc/apk/world"; }
+	echo "sendspin-cli runs in a clean root"
 }
 
 # What a running player downloads to update itself: the slot as a tar file, and a list of
@@ -231,6 +267,7 @@ main() {
 	prepare_workdir
 	fetch_alpine_boot_files
 	arrange_boot_files
+	build_sendspin_cli
 	build_sendspin_bundle
 	fetch_packages
 	sort_packages_into_repos
