@@ -33,17 +33,11 @@ jobs:
           - arch: aarch64
             platform: linux/arm64
             runner: ubuntu-24.04-arm
-          - arch: armv7
-            platform: linux/arm/v7
-            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      # Needed for armv7: GitHub's arm64 runners cannot run 32-bit ARM code.
-      - uses: docker/setup-qemu-action@v3
-      # Compiling under emulation is what makes armv7 slow: C++ objects (ccache) and the wheels
-      # pip builds from source (PyAV has no armv7 musl wheel) are kept between builds. The key
-      # changes with build.sh, which holds every version, and falls back to the newest older cache.
+      # C++ objects (ccache) and pip's wheels are kept between builds. The key changes with
+      # build.sh, which holds every version, and falls back to the newest older cache.
       - uses: actions/cache@v4
         with:
           path: ~/spi-cache
@@ -67,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [aarch64, armv7]
+        arch: [aarch64]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

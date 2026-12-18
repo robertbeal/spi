@@ -9,18 +9,15 @@ Inspired by [SASS](https://github.com/Tycho-MEC/SASS) by Tycho-MEC. SPi is a
 fresh implementation, no code is copied from it.
 
 > **Status: early.** The `aarch64` image is known to work on a Raspberry Pi 3
-> with a HiFiBerry DAC2 HD. Other boards and the `armv7` image are untested.
-> Expect to hit problems, and please report them.
+> with a HiFiBerry DAC2 HD. Other boards are untested. Expect to hit problems,
+> and please report them.
 
 ## Install
 
-1. Download the image for your Pi from the
-   [Releases](https://github.com/robertbeal/spi/releases) page:
-
-   | Image     | Boards                                  |
-   |-----------|-----------------------------------------|
-   | `aarch64` | Pi 3, 4, 5, Zero 2 W (recommended)      |
-   | `armv7`   | Pi 2, Pi 3 (32-bit)                     |
+1. Download the `aarch64` image from the
+   [Releases](https://github.com/robertbeal/spi/releases) page. It runs on the
+   Pi 3, 4, 5 and Zero 2 W. There is no 32-bit image, so the Pi 1, Zero, Zero W
+   and the original Pi 2 are not supported.
 
 2. Flash it to an SD card.
    - **Raspberry Pi Imager** ("Use custom") or **balenaEtcher**: pick the
@@ -102,13 +99,15 @@ computer and write the old version into `slot.txt` on `SPI-BOOT`, for example
 ## Versions
 
 SPi follows [semantic versioning](https://semver.org). The image bundles
-Sendspin and Alpine Linux, so an update to either ships as a new SPi release. The
+Sendspin, the C++ player sendspin-cli (built in but not used yet) and Alpine
+Linux, so an update to any of them ships as a new SPi release. The
 release notes list the versions inside, and so does the
 `spi-release` file on the `SPI-BOOT` drive (`/etc/spi-release` on the Pi):
 
 ```ini
 spi=0.2.0
 sendspin=9.1.0
+sendspin_cli=1.0.1
 alpine=3.25.0
 kernel=6.18.66-0-rpi
 arch=aarch64
@@ -122,17 +121,17 @@ Users never need this. The image is built inside an Alpine container of the
 target architecture, so the Python libraries are built for the Pi's CPU:
 
 ```sh
-podman run --rm --platform linux/arm64  -v "$PWD:/src:z" -w /src alpine:3.25 ./build.sh
-podman run --rm --platform linux/arm/v7 -v "$PWD:/src:z" -w /src alpine:3.25 ./build.sh
+podman run --rm --platform linux/arm64 -v "$PWD:/src:z" -w /src alpine:3.25 ./build.sh
 ```
 
 The output is `dist/spi-<version>-<arch>.img.xz`. Use `docker` instead of
 `podman` if you like (drop the `:z`, which is only for SELinux hosts). Building
-for another CPU than your own needs `qemu-user-static`. The container tag has to
-match `ALPINE_VERSION` in `build.sh`, which the build checks.
+on another CPU than the Pi's (an x86 PC, say) needs `qemu-user-static`. The
+container tag has to match `ALPINE_VERSION` in `build.sh`, which the build
+checks.
 
 ```
-build.sh              builds the image, and pins the Alpine and Sendspin versions
+build.sh              builds the image, and pins the Alpine, Sendspin and sendspin-cli versions
 overlay/              files that go into the Pi's boot configuration
   etc/apk/world         packages installed at boot
   etc/init.d/           spi-setup (applies spi.conf) and spi (runs Sendspin)
@@ -141,9 +140,9 @@ overlay/              files that go into the Pi's boot configuration
 spi.conf.example      the config file users copy
 overlay/usr/local/bin/spi-update   the updater, tested by tests/test_update.py
 overlay/etc/spi/      the public key that updates must be signed with
-renovate.json         keeps those two versions up to date
+renovate.json         keeps those versions up to date
 release-please-*.json settings for the release automation
-.github/workflows/    CI: builds and tests both images, publishes releases
+.github/workflows/    CI: builds and tests the image, publishes releases
 ```
 
 ## Releasing
@@ -160,9 +159,9 @@ The next version is worked out from the commit messages, which follow
 
 Until 1.0, a breaking change bumps the minor version.
 
-- [Renovate](https://docs.renovatebot.com) opens a pull request when Sendspin or
-  Alpine has a new release. CI builds and boots the image before you merge it. A
-  patch update commits as `fix(deps):`, a minor one as `feat(deps):`.
+- [Renovate](https://docs.renovatebot.com) opens a pull request when Sendspin,
+  sendspin-cli or Alpine has a new release. CI builds and boots the image before
+  you merge it. A patch update commits as `fix(deps):`, a minor one as `feat(deps):`.
 - [release-please](https://github.com/googleapis/release-please) keeps a Release
   pull request open with the next version and changelog.
 - Use a Conventional Commit title for pull requests, a check enforces it.

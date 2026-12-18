@@ -2,8 +2,7 @@
 # Builds dist/spi-<version>-<arch>.img.xz (plus the update bundle) for the CPU it runs on.
 # Run it in an Alpine container of the target architecture, for example:
 #
-#   podman run --rm --platform linux/arm64  -v "$PWD:/src" -w /src alpine:3.25 ./build.sh
-#   podman run --rm --platform linux/arm/v7 -v "$PWD:/src" -w /src alpine:3.25 ./build.sh
+#   podman run --rm --platform linux/arm64 -v "$PWD:/src" -w /src alpine:3.25 ./build.sh
 #
 # (docker works the same. Another CPU than your own needs qemu-user-static.)
 set -eu

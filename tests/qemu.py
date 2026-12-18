@@ -27,7 +27,6 @@ import pexpect
 # machine, qemu binary, kernel, device tree (kernel and device tree sit in the active slot)
 MACHINES = {
     "aarch64": ("raspi3b", "qemu-system-aarch64", "boot/vmlinuz-rpi", "bcm2710-rpi-3-b.dtb"),
-    "armv7": ("raspi2b", "qemu-system-arm", "boot/vmlinuz-rpi", "bcm2709-rpi-2-b.dtb"),
 }
 
 KMSG_LINE = "[ -c /dev/kmsg ] || $MOCK mknod -m 660 /dev/kmsg c 1 11\n"
