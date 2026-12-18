@@ -10,9 +10,7 @@ cd "$(dirname "$0")"
 
 # renovate: datasource=docker depName=alpine
 ALPINE_VERSION=${ALPINE_VERSION:-3.25.0}
-# renovate: datasource=pypi depName=sendspin
-SENDSPIN_VERSION=${SENDSPIN_VERSION:-9.1.0}
-# The C++ player, built next to the Python one so it can be tried before it replaces it.
+# The player, the official C++ one built on sendspin-cpp.
 # renovate: datasource=github-tags depName=Sendspin/sendspin-cpp-cli
 SENDSPIN_CLI_VERSION=${SENDSPIN_CLI_VERSION:-v1.0.1}
 
@@ -38,12 +36,8 @@ check_container() {
 }
 
 install_build_tools() {
-	apk add -q --no-cache curl tar xz mtools e2fsprogs sfdisk squashfs-tools \
-		build-base python3-dev py3-pip py3-numpy py3-pillow \
-		py3-cryptography py3-cffi py3-orjson py3-aiohttp py3-multidict py3-yarl \
-		py3-frozenlist py3-propcache py3-zeroconf \
-		portaudio-dev alsa-lib-dev libpulse ffmpeg-dev pkgconf libffi-dev \
-		cmake git linux-headers avahi-dev ccache
+	apk add -q --no-cache curl tar xz mtools e2fsprogs sfdisk squashfs-tools python3 \
+		build-base alsa-lib-dev pkgconf cmake git linux-headers avahi-dev ccache
 }
 
 prepare_workdir() {
@@ -76,18 +70,6 @@ arrange_boot_files() {
 	echo "os_prefix=slots/$version/" >"$work/sd/slot.txt"
 }
 
-build_sendspin_bundle() {
-	say "Sendspin $SENDSPIN_VERSION"
-	python3 -m venv --system-site-packages /opt/spi/venv
-	/opt/spi/venv/bin/pip install -q "sendspin==$SENDSPIN_VERSION"
-	/opt/spi/venv/bin/sendspin daemon --help >"$work/help.txt" 2>&1 || true
-	for flag in --name --settings-dir; do
-		grep -q -- "$flag" "$work/help.txt" || die "sendspin daemon has no $flag"
-	done
-	mkdir "$slot/spi"
-	mksquashfs /opt/spi "$slot/spi/sendspin.squashfs" -noappend -quiet
-}
-
 # ALSA output and mDNS only: the Pi has no use for the PortAudio, PulseAudio or PipeWire backends,
 # the terminal UI or the tests, and leaving them out keeps the binary and its dependencies small.
 # CMake fetches sendspin-cpp and its other sources while configuring.
@@ -112,15 +94,15 @@ build_sendspin_cli() {
 	ls -l /opt/spi/bin/sendspin-cli
 	# the packages the Pi needs to run it, which spi.apkovl's world file has to carry
 	readelf -d /opt/spi/bin/sendspin-cli | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'
+	# a read-only file in the slot, mounted at /opt/spi when the Pi boots
+	mkdir "$slot/spi"
+	mksquashfs /opt/spi "$slot/spi/sendspin.squashfs" -noappend -quiet
 }
 
 # Works out the package list ($world) and downloads those packages plus their dependencies.
 fetch_packages() {
 	say "Packages"
 	cp -a overlay "$work/overlay"
-	# PyAV brings its own ffmpeg where a wheel exists, otherwise use Alpine's
-	site=$(/opt/spi/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
-	[ -d "$site/av.libs" ] || echo ffmpeg-libs >>"$work/overlay/etc/apk/world"
 	world=$(cat "$work/overlay/etc/apk/world")
 
 	mkdir "$work/fetchroot" "$work/dl"
@@ -162,7 +144,6 @@ write_manifest() {
 	for f in "$slot"/boot/config-*; do kernel=${f##*/config-}; done
 	cat >"$work/overlay/etc/spi-release" <<EOF
 spi=$version
-sendspin=$SENDSPIN_VERSION
 sendspin_cli=${SENDSPIN_CLI_VERSION#v}
 alpine=$ALPINE_VERSION
 kernel=$kernel
@@ -173,10 +154,7 @@ EOF
 		echo "# Alpine packages"
 		cat "$work/alpine-packages.txt"
 		echo
-		echo "# Python packages (Sendspin bundle)"
-		/opt/spi/venv/bin/pip freeze --local
-		echo
-		echo "# C++ player"
+		echo "# Player"
 		echo "sendspin-cli ${SENDSPIN_CLI_VERSION#v}"
 	} >"$slot/spi-packages.txt"
 }
@@ -207,15 +185,8 @@ check_clean_install() {
 	mkdir -p "$work/sim/opt"
 	cp -a /opt/spi "$work/sim/opt/"
 
-	if chroot "$work/sim" /opt/spi/venv/bin/python -c 'import sendspin, numpy, av, sounddevice, pulsectl_asyncio' 2>"$work/import.log"; then
-		echo "python imports OK in a clean root"
-	else
-		echo "WARNING: python import check failed:"
-		cat "$work/import.log"
-	fi
-
-	# Unlike the Python check this one fails the build: it only passes if every library the
-	# binary links against is in the package list, and a missing one would not show until a Pi runs it.
+	# This only passes if every library the player links against is in the package list, and a
+	# missing one would not show until a Pi runs it.
 	chroot "$work/sim" /opt/spi/bin/sendspin-cli --version >"$work/cli.log" 2>&1 ||
 		{ cat "$work/cli.log"; die "sendspin-cli does not run in a clean root, a package is missing from overlay/etc/apk/world"; }
 	echo "sendspin-cli runs in a clean root"
@@ -271,7 +242,6 @@ main() {
 	fetch_alpine_boot_files
 	arrange_boot_files
 	build_sendspin_cli
-	build_sendspin_bundle
 	fetch_packages
 	sort_packages_into_repos
 	write_manifest

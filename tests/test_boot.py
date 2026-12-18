@@ -29,9 +29,8 @@ WIFI = "/etc/wpa_supplicant/spi.conf"
 # name: (seconds to keep retrying, shell command that must succeed in the guest)
 CHECKS = {
     "hostname": (10, "hostname | grep -q '^spi-'"),
-    "sendspin_bundle_mounted": (10, "mount | grep -q ' /opt/spi type squashfs'"),
+    "player_mounted": (10, "mount | grep -q ' /opt/spi type squashfs'"),
     "data_partition_mounted": (10, "mount | grep -q ' /var/lib/spi type ext4'"),
-    "player_name": (10, f"[ \"$(cat /run/spi/name)\" = '{PLAYER_NAME}' ]"),
     "wifi_config": (10, (
         f"grep -q 'ssid={SSID.encode().hex()}' {WIFI} && grep -q 'country=GB' {WIFI} && "
         f"grep -q 'psk=' {WIFI} && ! grep -q 'correct horse' {WIFI} && grep -q wlan0 /etc/network/interfaces"
@@ -39,10 +38,11 @@ CHECKS = {
     "ssh_key_installed": (10, f"grep -qF '{SSH_KEY}' /root/.ssh/authorized_keys"),
     "ssh_password_login_off": (10, "grep -q 'PasswordAuthentication no' /etc/ssh/sshd_config.d/10-spi.conf"),
     "sshd_running": (180, "pgrep -x sshd"),
-    "python_imports": (300, "/opt/spi/venv/bin/python -c 'import sendspin, numpy, av, sounddevice, pulsectl_asyncio'"),
     "sendspin_cli_runs": (300, "/opt/spi/bin/sendspin-cli --version | grep -q '^sendspin-cli '"),
-    "sendspin_running": (300, "pgrep -f 'sendspin daemon'"),
-    "sendspin_bundle_from_the_slot": (10, (
+    "sendspin_cli_on_the_path": (10, "command -v sendspin-cli"),
+    "dbus_and_avahi_running": (180, "rc-service dbus status && rc-service avahi-daemon status"),
+    "sendspin_running": (300, "pgrep -x sendspin-cli"),
+    "player_from_the_slot": (10, (
         "slot=$(tr ' ' '\\n' </proc/cmdline | sed -n 's/^spi_slot=//p') && [ -n \"$slot\" ] && "
         "losetup -a | grep -q \"/slots/$slot/spi/sendspin.squashfs\""
     )),
@@ -51,11 +51,12 @@ CHECKS = {
     "updater_runs": (60, "/usr/local/bin/spi-update status | grep -q 'auto_update=notify auto_update_level=minor'"),
     "updater_can_verify_signatures": (10, "grep -q ssh-ed25519 /etc/spi/allowed_signers && command -v ssh-keygen"),
     "update_services_running": (120, "rc-service spi-update status && rc-service spi-health status | grep -q started"),
-    "sendspin_settings": (30, (
-        "a=$(tr '\\0' ' ' </proc/$(pgrep -f 'sendspin daemon' | head -n 1)/cmdline) && "
-        f"echo \"$a\" | grep -q -- '--name {PLAYER_NAME}' && "
-        "echo \"$a\" | grep -q -- '--settings-dir /var/lib/spi/sendspin'"
+    "player_settings": (10, (
+        f"grep -qx 'name = {PLAYER_NAME}' /etc/sendspin-cli.conf && "
+        "grep -qx 'state-dir = /var/lib/spi/sendspin-cli' /etc/sendspin-cli.conf && "
+        "grep -qx 'allow-unpaired = true' /etc/sendspin-cli.conf"
     )),
+    "player_can_be_asked_for_its_status": (60, "sendspin-cli status | grep -q 'Test Player'"),
 }
 
 

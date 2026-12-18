@@ -36,7 +36,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      # C++ objects (ccache) and pip's wheels are kept between builds. The key changes with
+      # The compiled C++ objects (ccache) are kept between builds. The key changes with
       # build.sh, which holds every version, and falls back to the newest older cache.
       - uses: actions/cache@v4
         with:
@@ -50,7 +50,7 @@ jobs:
           docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -v "$HOME/spi-cache:/cache" \
             -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=300M \
             -e CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime \
-            -e PIP_CACHE_DIR=/cache/pip -w /src "alpine:$alpine" ./build.sh
+            -w /src "alpine:$alpine" ./build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: spi-${{ matrix.arch }}
@@ -115,8 +115,8 @@ jobs:
           field() { sed -n "s/^$1=//p" "$release"; }
           {
             gh release view "$TAG" --json body --jq .body
-            printf '\n### In this image\n\n- Sendspin %s\n- Alpine Linux %s\n- Linux kernel %s\n' \
-              "$(field sendspin)" "$(field alpine)" "$(field kernel)"
+            printf '\n### In this image\n\n- sendspin-cli %s\n- Alpine Linux %s\n- Linux kernel %s\n' \
+              "$(field sendspin_cli)" "$(field alpine)" "$(field kernel)"
             printf '\nThe full package list is in the packages.txt files attached below.\n'
           } >notes.md
           gh release edit "$TAG" --notes-file notes.md

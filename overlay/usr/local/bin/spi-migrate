@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Carries a player over from the Python Sendspin player (SPi 0.3.x) to sendspin-cli.
+
+The old player keeps its identity, the servers it is paired with and its volume as JSON files
+in /var/lib/spi/sendspin. sendspin-cli keeps the same things in one key = value file. The key
+pair is what Music Assistant knows the player by (the client id is its public half), so copying
+it means the speaker stays the same speaker, with its groups and its pairings.
+
+Runs at boot, does nothing once sendspin-cli has a state file of its own, and never changes or
+removes the old files, so going back to an older version still finds them.
+"""
+
+import base64
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime
+
+KEY_SIZE = 32
+MAX_RECORDS = 12  # what sendspin-cpp keeps, the oldest are dropped
+MAX_DELAY_MS = 5000
+
+
+def env(name, default):
+    return os.environ.get(name, default)
+
+
+def log(message):
+    print(f"spi-migrate: {message}", flush=True)
+
+
+def b64url_decode(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def read_json(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def key_bytes(text):
+    """The 32 bytes a base64url key stands for, or None."""
+    try:
+        raw = b64url_decode(text)
+    except (TypeError, ValueError):
+        return None
+    return raw if len(raw) == KEY_SIZE else None
+
+
+def newest_first(record):
+    try:
+        return datetime.fromisoformat(record.get("last_used_at", "")).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def convert(old_dir):
+    """The state sendspin-cli would hold for the player in old_dir, as {key: value}, or None."""
+    identity = read_json(os.path.join(old_dir, "identity-daemon.json"))
+    keypair = key_bytes(identity.get("private_key", ""))
+    if keypair is None:
+        return None
+    state = {"blob-keypair": keypair.hex()}
+
+    store = read_json(os.path.join(old_dir, "pairing-store-daemon.json"))
+    records = [r for r in (store.get("records") or {}).values() if isinstance(r, dict)]
+    usable = []
+    for record in sorted(records, key=newest_first, reverse=True):
+        psk = key_bytes(record.get("psk", ""))
+        server = key_bytes(record.get("server_id", ""))
+        if psk is not None and server is not None:
+            usable.append(psk + server)
+    for slot, blob in enumerate(usable[:MAX_RECORDS]):
+        state[f"blob-rec_{slot}"] = blob.hex()
+
+    raw_psk = store.get("pairing_psk")
+    psk = key_bytes(raw_psk.get("psk", "")) if isinstance(raw_psk, dict) else None
+    if psk is not None:
+        state["blob-pairing_psk"] = psk.hex()
+
+    settings = read_json(os.path.join(old_dir, "settings-daemon.json"))
+    last_server = key_bytes(store.get("last_playback_server_id") or settings.get("last_played_server_id") or "")
+    if last_server is not None:
+        state["blob-last_played"] = last_server.hex()
+
+    volume = settings.get("player_volume")
+    if isinstance(volume, (int, float)) and not isinstance(volume, bool):
+        state["volume"] = str(max(0, min(100, round(volume))))
+    if isinstance(settings.get("player_muted"), bool):
+        state["muted"] = "true" if settings["player_muted"] else "false"
+    delay = settings.get("output_delay_ms", settings.get("static_delay_ms"))
+    if isinstance(delay, (int, float)) and not isinstance(delay, bool):
+        state["static-delay-ms"] = str(min(MAX_DELAY_MS, round(abs(delay))))
+    return state
+
+
+def write_state(path, state):
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix="state.tmp.")
+    with os.fdopen(fd, "w") as f:
+        f.write("# Written by sendspin-cli. Edits are overwritten.\n")
+        for key in sorted(state):
+            f.write(f"{key} = {state[key]}\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+def migrate(old_dir, new_dir):
+    new_state = os.path.join(new_dir, "state")
+    if os.path.exists(new_state):
+        return False
+    state = convert(old_dir)
+    if state is None:
+        return False
+    write_state(new_state, state)
+    pairings = sum(1 for key in state if key.startswith("blob-rec_"))
+    log(f"carried the identity and {pairings} pairing(s) over to {new_state}")
+    return True
+
+
+def main():
+    migrate(env("SPI_OLD_DIR", "/var/lib/spi/sendspin"), env("SPI_NEW_DIR", "/var/lib/spi/sendspin-cli"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

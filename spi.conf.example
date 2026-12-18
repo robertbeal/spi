@@ -14,6 +14,13 @@
 # Without any ssh_key, SSH is off.
 #ssh_key=ssh-ed25519 AAAA... you@laptop
 
+# Who may play on this speaker. Default: open.
+#   open    any Music Assistant on your network can play on it
+#   paired  a server has to pair with it first. This needs SSH (see ssh_key):
+#           log in, run `sendspin-cli status` to see the six-digit pairing code,
+#           and enter it in Music Assistant when it asks.
+#pairing=open
+
 # Automatic updates. The player checks for new SPi versions and installs them
 # when no music is playing, then restarts. A version that does not come up is
 # rolled back. Default: on.

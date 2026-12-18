@@ -1,6 +1,6 @@
 #!/sbin/openrc-run
 
-description="Apply spi.conf, mount the Sendspin bundle and the data partition"
+description="Apply spi.conf, mount the player and the data partition"
 
 depend() {
 	before hostname networking sshd
@@ -24,16 +24,19 @@ start() {
 	spi_conf=$(ls /media/*/spi.conf 2>/dev/null | head -n 1)
 	[ -n "$spi_conf" ] || ewarn "no spi.conf on the boot partition, using defaults"
 
-	# Sendspin and its Python libraries: a read-only file in the slot this system booted from.
+	# The player: a read-only file in the slot this system booted from.
 	mkdir -p /opt/spi /var/lib/spi /run/spi
 	slot=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^spi_slot=//p')
 	bundle=$(ls /media/*/slots/"$slot"/spi/sendspin.squashfs 2>/dev/null | head -n 1)
-	mount -t squashfs -o loop,ro "$bundle" /opt/spi || eerror "cannot mount the Sendspin bundle"
+	mount -t squashfs -o loop,ro "$bundle" /opt/spi || eerror "cannot mount the player"
+	ln -sf /opt/spi/bin/sendspin-cli /usr/local/bin/sendspin-cli
 
 	# Persistent data: the player's pairing identity and the SSH host key.
 	mount -t ext4 -o noatime LABEL=SPI-DATA /var/lib/spi ||
 		ewarn "SPI-DATA is not mounted, pairing and SSH keys will not persist"
-	mkdir -p /var/lib/spi/sendspin
+	mkdir -p /var/lib/spi/sendspin-cli
+	# Players from before 0.4 ran the Python Sendspin client: keep their identity and pairings.
+	/usr/local/bin/spi-migrate || ewarn "spi-migrate failed"
 
 	# Updates: the settings for spi-update, and a check on a version that is still on trial
 	spi_get auto_update >/run/spi/auto_update
@@ -44,10 +47,28 @@ start() {
 	suffix=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | tail -c 5)
 	[ -n "$suffix" ] || suffix=0000
 	name=$(spi_get name)
-	echo "${name:-SPi $suffix}" >/run/spi/name
+	[ -n "$name" ] || name="SPi $suffix"
 	echo "spi-$suffix" >/etc/hostname
 	hostname "spi-$suffix"
 	printf '127.0.0.1\tlocalhost spi-%s\n::1\tlocalhost\n' "$suffix" >/etc/hosts
+
+	# The player. sendspin-cli reads this file itself, and so does `sendspin-cli status` over SSH,
+	# which is how a server is paired when pairing=paired.
+	pairing=$(spi_get pairing | tr 'A-Z' 'a-z')
+	case "$pairing" in
+	"" | open) unpaired=true ;;
+	paired) unpaired=false ;;
+	*)
+		ewarn "unknown pairing=$pairing, using open"
+		unpaired=true
+		;;
+	esac
+	{
+		echo "name = $name"
+		echo "state-dir = /var/lib/spi/sendspin-cli"
+		echo "control-socket = /run/spi/sendspin-cli.sock"
+		echo "allow-unpaired = $unpaired"
+	} >/etc/sendspin-cli.conf
 
 	# Network: Ethernet always, Wi-Fi if configured
 	{
