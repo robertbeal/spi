@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/robertbeal/spi/compare/v0.3.0...v0.3.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* fail the build when a package is damaged ([#4](https://github.com/robertbeal/spi/issues/4)) ([ba4385b](https://github.com/robertbeal/spi/commit/ba4385b768e6dedc46a7e0aba62ac3952df8b1b3))
+
 ## [0.3.0](https://github.com/robertbeal/spi/compare/v0.2.0...v0.3.0) (2026-12-16)
 
 
