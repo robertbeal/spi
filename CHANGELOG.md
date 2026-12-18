@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/robertbeal/spi/compare/v0.3.1...v0.3.2) (2026-12-18)
+
+
+### Miscellaneous Chores
+
+* release 0.3.2 ([#7](https://github.com/robertbeal/spi/issues/7)) ([68645c0](https://github.com/robertbeal/spi/commit/68645c08f20635eddb34c921c52960292410a844))
+
 ## [0.3.1](https://github.com/robertbeal/spi/compare/v0.3.0...v0.3.1) (2026-12-18)
 
 
