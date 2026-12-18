@@ -147,7 +147,9 @@ def apkovl(image, tmp_path_factory):
 def test_apkovl_world_lists_what_we_need(apkovl):
     members, tar = apkovl
     world = tar.extractfile("etc/apk/world").read().decode().split()
-    for pkg in ["openssh-server", "openssh-keygen", "chrony", "wpa_supplicant", "python3", "alsa-utils", "avahi", "dbus"]:
+    # openssl is not used by anything of ours: the initramfs installs it to check the modloop's
+    # signature, so it has to be on the card or the boot reports a package error
+    for pkg in ["openssh-server", "openssh-keygen", "chrony", "wpa_supplicant", "python3", "alsa-utils", "avahi", "dbus", "openssl"]:
         assert pkg in world
     # the updater is the only Python left, and it needs nothing but the standard library
     assert not [p for p in world if p.startswith("py3-")]

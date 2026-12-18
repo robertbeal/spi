@@ -39,7 +39,7 @@ CHECKS = {
     "ssh_password_login_off": (10, "grep -q 'PasswordAuthentication no' /etc/ssh/sshd_config.d/10-spi.conf"),
     "sshd_running": (180, "pgrep -x sshd"),
     "sendspin_cli_runs": (300, "/opt/spi/bin/sendspin-cli --version | grep -q '^sendspin-cli '"),
-    "sendspin_cli_on_the_path": (10, "command -v sendspin-cli"),
+    "sendspin_cli_linked_into_usr_local_bin": (10, "[ \"$(readlink /usr/local/bin/sendspin-cli)\" = /opt/spi/bin/sendspin-cli ]"),
     "dbus_and_avahi_running": (180, "rc-service dbus status && rc-service avahi-daemon status"),
     "sendspin_running": (300, "pgrep -x sendspin-cli"),
     "player_from_the_slot": (10, (
@@ -56,7 +56,7 @@ CHECKS = {
         "grep -qx 'state-dir = /var/lib/spi/sendspin-cli' /etc/sendspin-cli.conf && "
         "grep -qx 'allow-unpaired = true' /etc/sendspin-cli.conf"
     )),
-    "player_can_be_asked_for_its_status": (60, "sendspin-cli status | grep -q 'Test Player'"),
+    "player_can_be_asked_for_its_status": (60, "/usr/local/bin/sendspin-cli status | grep -q 'Test Player'"),
 }
 
 
