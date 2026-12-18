@@ -147,14 +147,20 @@ def apkovl(image, tmp_path_factory):
 def test_apkovl_world_lists_what_we_need(apkovl):
     members, tar = apkovl
     world = tar.extractfile("etc/apk/world").read().decode().split()
-    for pkg in ["openssh-server", "openssh-keygen", "chrony", "wpa_supplicant", "python3", "py3-numpy", "alsa-utils"]:
+    # openssl is not used by anything of ours: the initramfs installs it to check the modloop's
+    # signature, so it has to be on the card or the boot reports a package error
+    for pkg in ["openssh-server", "openssh-keygen", "chrony", "wpa_supplicant", "python3", "alsa-utils", "avahi", "dbus", "openssl"]:
         assert pkg in world
+    # the updater is the only Python left, and it needs nothing but the standard library
+    assert not [p for p in world if p.startswith("py3-")]
 
 
 def test_apkovl_starts_our_services(apkovl):
     members, _ = apkovl
     assert "etc/runlevels/boot/spi-setup" in members
     assert "etc/runlevels/default/spi" in members
+    assert "etc/runlevels/default/dbus" in members
+    assert "etc/runlevels/default/avahi-daemon" in members
     assert "etc/runlevels/default/spi-update" in members
     assert "etc/runlevels/default/spi-health" in members
     # spi-setup must come before networking and the hostname service
@@ -165,7 +171,7 @@ def test_apkovl_scripts_are_executable_and_owned_by_root(apkovl):
     members, _ = apkovl
     for name in [
         "etc/init.d/spi-setup", "etc/init.d/spi", "etc/init.d/spi-update", "etc/init.d/spi-health",
-        "usr/local/bin/spi-run", "usr/local/bin/spi-update",
+        "usr/local/bin/spi-run", "usr/local/bin/spi-update", "usr/local/bin/spi-migrate",
     ]:
         assert members[name].mode & 0o111, f"{name} is not executable"
         assert members[name].uid == 0 and members[name].gid == 0
@@ -178,7 +184,7 @@ def test_apkovl_services_have_a_script(apkovl, image):
     known_from_packages = {
         "devfs", "dmesg", "mdev", "hwdrivers", "modloop", "modules", "sysctl", "hostname",
         "bootmisc", "syslog", "swclock", "seedrng", "networking", "chronyd", "mount-ro",
-        "killprocs", "sshd",
+        "killprocs", "sshd", "dbus", "avahi-daemon",
     }
     for name in members:
         if name.startswith("etc/runlevels/") and members[name].issym():
@@ -186,13 +192,13 @@ def test_apkovl_services_have_a_script(apkovl, image):
             assert service in ours | known_from_packages, f"unknown service {service}"
 
 
-def test_sendspin_bundle_contains_the_player(image, tmp_path):
+def test_player_bundle_contains_the_player_and_no_python_libraries(image, tmp_path):
     bundle = tmp_path / "sendspin.squashfs"
     image.read_boot_file(SLOT + "spi/sendspin.squashfs", str(bundle))
     listing = subprocess.check_output(["unsquashfs", "-l", str(bundle)], text=True)
-    assert "squashfs-root/venv/bin/sendspin" in listing
-    assert "site-packages/sendspin/" in listing
-    assert os.path.getsize(bundle) > 10_000_000
+    assert "squashfs-root/bin/sendspin-cli" in listing
+    assert "venv" not in listing
+    assert 500_000 < os.path.getsize(bundle) < 10_000_000
 
 
 def read_release(text):
@@ -205,8 +211,9 @@ def test_release_file_says_what_is_in_the_image(image, tmp_path):
     with open(os.path.join(ROOT, "VERSION")) as f:
         assert info["spi"] == f.read().strip()
     assert info["arch"] == image.arch
-    for key in ["sendspin", "sendspin_cli", "alpine", "kernel"]:
+    for key in ["sendspin_cli", "alpine", "kernel"]:
         assert info[key], key
+    assert "sendspin" not in info
 
 
 def test_release_file_is_also_on_the_pi(apkovl, tmp_path, image):
@@ -219,10 +226,10 @@ def test_release_file_is_also_on_the_pi(apkovl, tmp_path, image):
 def test_package_list(image, tmp_path):
     image.read_boot_file(SLOT + "spi-packages.txt", str(tmp_path / "spi-packages.txt"))
     text = (tmp_path / "spi-packages.txt").read_text()
-    assert "# Alpine packages" in text and "# Python packages" in text
+    assert "# Alpine packages" in text and "# Player" in text
     assert any(line.startswith("python3-3.") for line in text.splitlines())
-    assert any(line.startswith("sendspin==") for line in text.splitlines())
     assert any(line.startswith("sendspin-cli ") for line in text.splitlines())
+    assert not any(line.startswith(("py3-numpy", "sendspin==")) for line in text.splitlines())
 
 
 @pytest.fixture(scope="module")

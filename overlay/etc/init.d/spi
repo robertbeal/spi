@@ -11,7 +11,7 @@ output_logger="logger -t sendspin"
 error_logger="logger -t sendspin"
 
 depend() {
-	use net
+	use net avahi-daemon
 	after spi-setup chronyd
 }
 

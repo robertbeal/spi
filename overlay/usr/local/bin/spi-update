@@ -502,7 +502,7 @@ def check_and_update():
 
 def is_healthy():
     has_address = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"], capture_output=True, text=True)
-    player = subprocess.run(["pgrep", "-f", "sendspin daemon"], capture_output=True)
+    player = subprocess.run(["pgrep", "-x", "sendspin-cli"], capture_output=True)
     return bool(has_address.stdout.strip()) and player.returncode == 0
 
 

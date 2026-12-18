@@ -1,3 +1,2 @@
 #!/bin/sh
-export HOME=/var/lib/spi
-exec /opt/spi/venv/bin/sendspin daemon --name "$(cat /run/spi/name)" --settings-dir /var/lib/spi/sendspin
+exec /opt/spi/bin/sendspin-cli
