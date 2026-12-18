@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/robertbeal/spi/compare/v0.3.2...v0.4.0) (2026-12-18)
+
+
+### Features
+
+* replace the python player with sendspin-cli ([#9](https://github.com/robertbeal/spi/issues/9)) ([e9819cf](https://github.com/robertbeal/spi/commit/e9819cf393d9fc667d1f0d780b2180537aa75fd1))
+
 ## [0.3.2](https://github.com/robertbeal/spi/compare/v0.3.1...v0.3.2) (2026-12-18)
 
 
