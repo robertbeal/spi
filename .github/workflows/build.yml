@@ -41,10 +41,22 @@ jobs:
       - uses: actions/checkout@v4
       # Needed for armv7: GitHub's arm64 runners cannot run 32-bit ARM code.
       - uses: docker/setup-qemu-action@v3
+      # Compiling under emulation is what makes armv7 slow: C++ objects (ccache) and the wheels
+      # pip builds from source (PyAV has no armv7 musl wheel) are kept between builds. The key
+      # changes with build.sh, which holds every version, and falls back to the newest older cache.
+      - uses: actions/cache@v4
+        with:
+          path: ~/spi-cache
+          key: spi-cache-${{ matrix.arch }}-${{ hashFiles('build.sh') }}
+          restore-keys: spi-cache-${{ matrix.arch }}-
       - name: Build image
         run: |
+          mkdir -p ~/spi-cache
           alpine=$(sed -n 's/^ALPINE_VERSION=[$]{ALPINE_VERSION:-\([0-9]*\.[0-9]*\)\..*/\1/p' build.sh)
-          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -w /src "alpine:$alpine" ./build.sh
+          docker run --rm --platform ${{ matrix.platform }} -v "$PWD:/src" -v "$HOME/spi-cache:/cache" \
+            -e CCACHE_DIR=/cache/ccache -e CCACHE_MAXSIZE=300M \
+            -e CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime \
+            -e PIP_CACHE_DIR=/cache/pip -w /src "alpine:$alpine" ./build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: spi-${{ matrix.arch }}

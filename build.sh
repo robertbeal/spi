@@ -44,7 +44,7 @@ install_build_tools() {
 		py3-cryptography py3-cffi py3-orjson py3-aiohttp py3-multidict py3-yarl \
 		py3-frozenlist py3-propcache py3-zeroconf \
 		portaudio-dev alsa-lib-dev libpulse ffmpeg-dev pkgconf libffi-dev \
-		cmake git linux-headers avahi-dev
+		cmake git linux-headers avahi-dev ccache
 }
 
 prepare_workdir() {
@@ -96,7 +96,10 @@ build_sendspin_cli() {
 	say "sendspin-cli $SENDSPIN_CLI_VERSION"
 	src=$work/sendspin-cli
 	git clone -q --depth 1 --branch "$SENDSPIN_CLI_VERSION" https://github.com/Sendspin/sendspin-cpp-cli.git "$src"
+	# ccache keeps the objects between builds (CI restores its directory), which turns the
+	# slow compile under emulation into a lookup when sendspin-cli has not changed
 	cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
 		-DSENDSPIN_CLI_WITH_PORTAUDIO=OFF -DSENDSPIN_CLI_WITH_PULSE=OFF -DSENDSPIN_CLI_WITH_PIPEWIRE=OFF \
 		-DSENDSPIN_CLI_WITH_TUI=OFF -DSENDSPIN_CLI_BUILD_TESTS=OFF >"$work/cmake.log" 2>&1 ||
 		{ tail -n 40 "$work/cmake.log"; die "cannot configure sendspin-cli"; }
@@ -104,6 +107,7 @@ build_sendspin_cli() {
 	grep -q 'mDNS: dns_sd' "$work/cmake.log" || die "sendspin-cli was built without mDNS"
 	cmake --build "$src/build" -j"$(nproc)" >"$work/cmake-build.log" 2>&1 ||
 		{ tail -n 40 "$work/cmake-build.log"; die "cannot build sendspin-cli"; }
+	ccache -s | grep -E 'Hits|Misses' || true
 	install -D -s -m 755 "$src/build/sendspin-cli" /opt/spi/bin/sendspin-cli
 	/opt/spi/bin/sendspin-cli --version
 	ls -l /opt/spi/bin/sendspin-cli
