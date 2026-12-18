@@ -121,6 +121,10 @@ sort_packages_into_repos() {
 		ls "$work/dl" >&2
 		exit 1
 	fi
+	# A damaged package only shows when the Pi installs it at boot, and then the player never starts.
+	for f in "$slot"/apks/*/"$arch"/*.apk; do
+		gzip -t "$f" 2>/dev/null || die "damaged package: ${f#"$slot"/}"
+	done
 }
 
 # spi-release (short, key=value) and spi-packages.txt (every package) record what is in the image.
